@@ -17,6 +17,7 @@ import httpx2
 from goulot.api.context import AppContext
 from goulot.chain import service, store
 from goulot.cli.dev import FIXTURES
+from goulot.cli.watch_scenario import each_publisher_feed
 from goulot.collect.runner import run_cycle
 from goulot.llm.backend import ReplayBackend
 from goulot.llm.batch import ReplayBatchBackend
@@ -90,7 +91,8 @@ def test_yichun_2025_replay(ctx: AppContext) -> None:
     with ctx.db.connect() as conn:
         rules = {r[0] for r in conn.execute("SELECT value FROM watch_rules WHERE active = 1")}
     assert "Yichun, Jiangxi" in rules or "Cluster de Yichun" in rules
-    run_cycle(ctx.db, gdelt(ARTICLES), lambda name: None, DAY)
+    with each_publisher_feed():  # Reuters and Mining.com, each from its own feed
+        run_cycle(ctx.db, gdelt(ARTICLES), lambda name: None, DAY)
     backend = ReplayBatchBackend()
     triage.submit_pending(ctx.db, ctx.budget, backend)
     backend.responses = answers_for(ctx, lambda row: result(

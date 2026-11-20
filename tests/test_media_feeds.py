@@ -55,12 +55,15 @@ def media(title: str, excerpt: str = "", domain: str = "lesechos.fr") -> Item:
 # --- reader -----------------------------------------------------------------------------------------------
 def test_rss_rdf_and_atom_feeds_read_as_text() -> None:
     since = NOW - timedelta(days=3)
-    (item,) = sources.media_feed(feed_client(RSS2), "media_lesechos", "https://feed.example/rss", "fr", since)
+    (item,) = sources.media_feed(feed_client(RSS2), "media_lesechos", "https://feed.example/rss", "fr", since,
+                                 publisher="lesechos.fr")
     assert item.title.startswith("Explosion dans l'usine d'acrylonitrile") and item.excerpt.startswith("Le site arrêté pour plusieurs semaines")
     assert item.domain == "lesechos.fr" and item.lang == "fr" and item.queried is False and item.kind == "news"
-    (rdf,) = sources.media_feed(feed_client(RDF), "media_dw_business", "https://feed.example/rdf", "en", since)
+    (rdf,) = sources.media_feed(feed_client(RDF), "media_dw_business", "https://feed.example/rdf", "en", since,
+                                publisher="dw.com")
     assert rdf.url == "https://www.dw.com/en/strike/a-1" and rdf.published_at is not None
-    (atom,) = sources.media_feed(feed_client(ATOM), "media_chemanager", "https://feed.example/atom", "de", since)
+    (atom,) = sources.media_feed(feed_client(ATOM), "media_chemanager", "https://feed.example/atom", "de", since,
+                                 publisher="chemanager-online.com")
     assert atom.url == "https://www.chemanager-online.com/a/1" and atom.title == "Großbrand im Chemiepark Rotterdam"
 
 

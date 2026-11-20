@@ -66,14 +66,27 @@ def check_permissions(settings: Settings) -> Check:
 
 def check_listening(settings: Settings) -> Check:
     out = _run(["/usr/sbin/lsof", "-nP", f"-iTCP:{settings.port}", "-sTCP:LISTEN"])
-    addresses = re.findall(r"TCP (\S+):\d+ \(LISTEN\)", out)
-    if not addresses:
+    return listening_check(settings, out)
+
+
+def listening_check(settings: Settings, lsof_out: str) -> Check:
+    """Every listener on the port must be on loopback, and one single process must hold both 127.0.0.1 and ::1:
+    browsers try ::1 first for `localhost`, so another program there would pose as Goulot (audit 2026-11, S-01)."""
+    listeners = re.findall(r"^\S+\s+(\d+)\s.*TCP (\S+):\d+ \(LISTEN\)", lsof_out, re.MULTILINE)
+    if not listeners:
         return Check(OK, "Écoute réseau", f"serveur arrêté (port {settings.port} libre)")
-    for addr in addresses:
+    for _, addr in listeners:
         host = addr.strip("[]")
         if host == "*" or not ipaddress.ip_address(host).is_loopback:
             return Check(FAIL, "Écoute réseau", f"le port {settings.port} écoute sur {addr} : arrêtez ce programme")
-    return Check(OK, "Écoute réseau", "interface de bouclage uniquement : " + ", ".join(sorted(set(addresses))))
+    addresses = sorted({addr for _, addr in listeners})
+    if len({pid for pid, _ in listeners}) > 1:
+        return Check(FAIL, "Écoute réseau", f"plusieurs programmes écoutent le port {settings.port} : redémarrez "
+                     "le Mac, puis relancez « ./bin/goulot doctor »")
+    if not {"127.0.0.1", "[::1]"} <= set(addresses):
+        return Check(WARN, "Écoute réseau", "Goulot n'écoute que " + ", ".join(addresses)
+                     + " : l'autre adresse de localhost reste libre pour un autre programme (redémarrez Goulot)")
+    return Check(OK, "Écoute réseau", "interface de bouclage uniquement : " + ", ".join(addresses))
 
 
 def check_filevault() -> Check:

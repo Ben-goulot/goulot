@@ -1,9 +1,13 @@
 """Request gate, applied to every request before any route (docs/SECURITY.md, threats 2 to 4 and 24).
 
-Order: Host allowlist (421) → redirect of pages asked on 127.0.0.1 → rate limit → body size → Origin and
-Sec-Fetch-Site on unsafe methods → session on /api/ → CSRF on unsafe /api/ methods → vault token on
+Order: Host allowlist (421) → redirect of pages asked on 127.0.0.1 or [::1] → body size → Origin and
+Sec-Fetch-Site on unsafe methods → rate limit → session on /api/ → CSRF on unsafe /api/ methods → vault token on
 /api/private/. Deny by default: a new /api/ route is protected without doing anything. Security headers go on
 every response, errors included.
+
+A request refused for its origin is never counted, and requests carrying a valid session have their own bucket:
+any web page can send requests to localhost, and would otherwise lock the owner out by filling the shared
+counters (audit 2026-11, S-05).
 """
 
 from __future__ import annotations
@@ -37,6 +41,7 @@ SECURITY_HEADERS = {
 UNSAFE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 PUBLIC_POST = frozenset({"/auth/exchange"})
 AUTH_PATHS = frozenset({"/auth", "/auth/exchange"})
+TOO_MANY = "Trop de requêtes, réessayez dans une minute."
 
 
 def _error(status: int, detail: str) -> JSONResponse:
@@ -66,14 +71,11 @@ class SecurityMiddleware(BaseHTTPMiddleware):
             return _error(421, "Hôte refusé.")
         is_api = path.startswith("/api/")
 
-        if host.startswith("127.0.0.1:") and request.method in ("GET", "HEAD") and not is_api and path != "/healthz":
+        ip_host = host.startswith(("127.0.0.1:", "[::1]:"))
+        if ip_host and request.method in ("GET", "HEAD") and not is_api and path != "/healthz":
             # WebAuthn needs a hostname: pages are always served on localhost.
             query = f"?{request.url.query}" if request.url.query else ""
             return RedirectResponse(f"{settings.origin}{path}{query}", status_code=307)
-
-        bucket = "auth" if path in AUTH_PATHS else "api" if is_api else None
-        if bucket and not ctx.limiter.allow(bucket):
-            return _error(429, "Trop de requêtes, réessayez dans une minute.")
 
         unsafe = request.method in UNSAFE_METHODS
         if unsafe:
@@ -90,10 +92,15 @@ class SecurityMiddleware(BaseHTTPMiddleware):
         if (is_api or path in PUBLIC_POST) and fetch_site is not None and fetch_site not in ("same-origin", "none"):
             return _error(403, "Origine refusée.")
 
+        if path in PUBLIC_POST and not ctx.limiter.allow("auth"):
+            return _error(429, TOO_MANY)
+
         ctx.vault_tokens.check_clock()
 
         if is_api:
             session = ctx.sessions.validate(request.cookies.get(COOKIE_NAME))
+            if not ctx.limiter.allow("api" if session is not None else "api_anon"):
+                return _error(429, TOO_MANY)
             if session is None:
                 return _error(401, "Session requise : lancez « goulot open ».")
             request.state.session = session
