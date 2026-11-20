@@ -10,10 +10,11 @@ from fastapi.testclient import TestClient
 from goulot.api.context import AppContext
 from goulot.api.middleware import CSP
 from goulot.cli.main import main as cli_main
+from goulot.doctor import FAIL, OK, WARN, listening_check
 from goulot.security.sessions import create_one_time_token
 from goulot.security.tokens import digest
-from goulot.server import bind_sockets
-from goulot.settings import BindError, load_settings, validate_bind_hosts
+from goulot.server import PortBusy, bind_sockets
+from goulot.settings import BindError, Settings, load_settings, validate_bind_hosts
 from tests.conftest import ORIGIN, api_routes, db_bytes, fill_path, login, unsafe_headers
 
 PUBLIC_ROUTES = {("GET", "/healthz"), ("GET", "/auth"), ("POST", "/auth/exchange"), ("GET", "/{page:path}")}
@@ -42,6 +43,86 @@ def test_bind_loopback_only(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "refusée" in str(exc.value)
 
 
+
+def _free_port() -> int:
+    """A port free on both loopbacks (bound then released)."""
+    for _ in range(20):
+        with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as s6:
+            s6.bind(("::1", 0))
+            port = int(s6.getsockname()[1])
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s4:
+                try:
+                    s4.bind(("127.0.0.1", port))
+                except OSError:
+                    continue
+        return port
+    raise AssertionError("no free port on both loopbacks")
+
+
+def test_both_loopbacks_held_no_squatting(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Audit 2026-11, S-01: browsers try ::1 first for `localhost`. Goulot holds both loopbacks by default, so no
+    other local program can take [::1]:port and pose as Goulot, and a taken address stops the start-up."""
+    monkeypatch.delenv("GOULOT_BIND", raising=False)
+    assert set(load_settings().bind_hosts) == {"127.0.0.1", "::1"}
+    assert set(Settings().bind_hosts) == {"127.0.0.1", "::1"}
+    port = _free_port()
+    sockets = bind_sockets(Settings().bind_hosts, port)
+    try:
+        assert {(s.family, s.getsockname()[0]) for s in sockets} == {
+            (socket.AF_INET, "127.0.0.1"), (socket.AF_INET6, "::1")}
+        for family, host in ((socket.AF_INET6, "::1"), (socket.AF_INET, "127.0.0.1")):
+            squat = socket.socket(family, socket.SOCK_STREAM)
+            squat.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            if hasattr(socket, "SO_REUSEPORT"):
+                squat.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+            if family == socket.AF_INET6:
+                squat.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+            with squat, pytest.raises(OSError):
+                squat.bind((host, port))
+        # Both addresses `localhost` resolves to (::1 first on macOS) reach Goulot's own sockets. Loopback only:
+        # the test never resolves a name (no_network).
+        for family, host in ((socket.AF_INET6, "::1"), (socket.AF_INET, "127.0.0.1")):
+            with socket.socket(family, socket.SOCK_STREAM) as client_sock:
+                client_sock.settimeout(2)
+                client_sock.connect((host, port))
+                listener = next(s for s in sockets if s.family == family)
+                listener.settimeout(2)
+                conn, _ = listener.accept()
+                conn.close()
+    finally:
+        for s in sockets:
+            s.close()
+    # The other way round: a program already on [::1]:port stops Goulot from starting, nothing half-open.
+    squat = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+    squat.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)  # the port is in TIME_WAIT from the checks above
+    squat.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+    with squat:
+        squat.bind(("::1", port))
+        squat.listen(1)
+        with pytest.raises(PortBusy):
+            bind_sockets(("127.0.0.1", "::1"), port)
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)  # as Goulot does (TIME_WAIT above)
+            probe.bind(("127.0.0.1", port))  # 127.0.0.1 was released when ::1 failed
+            probe.listen(1)
+
+
+def test_doctor_listening_check() -> None:
+    settings = Settings(port=8742)
+    head = "COMMAND   PID  USER   FD   TYPE DEVICE SIZE/OFF NODE NAME\n"
+    both = (head + "Python  4242 u 5u IPv4 0x1 0t0 TCP 127.0.0.1:8742 (LISTEN)\n"
+            "Python  4242 u 6u IPv6 0x2 0t0 TCP [::1]:8742 (LISTEN)\n")
+    assert listening_check(settings, "").status == OK
+    assert listening_check(settings, both).status == OK
+    v4_only = head + "Python  4242 u 5u IPv4 0x1 0t0 TCP 127.0.0.1:8742 (LISTEN)\n"
+    assert listening_check(settings, v4_only).status == WARN
+    squatted = (head + "Python  4242 u 5u IPv4 0x1 0t0 TCP 127.0.0.1:8742 (LISTEN)\n"
+                "other   5151 u 3u IPv6 0x3 0t0 TCP [::1]:8742 (LISTEN)\n")
+    assert listening_check(settings, squatted).status == FAIL
+    wide = head + "Python  4242 u 5u IPv4 0x1 0t0 TCP *:8742 (LISTEN)\n"
+    assert listening_check(settings, wide).status == FAIL
+
+
 def test_host_header_rejected(client: TestClient, ctx: AppContext) -> None:
     for host in ("evil.example", "evil.example:8742", "localhost:9999", "127.0.0.1", "192.168.1.5:8742"):
         for method, path in (("GET", "/healthz"), ("GET", "/api/session"), ("GET", "/auth"), ("POST", "/auth/exchange")):
@@ -50,6 +131,8 @@ def test_host_header_rejected(client: TestClient, ctx: AppContext) -> None:
             assert r.headers["Content-Security-Policy"] == CSP
     # A page asked on 127.0.0.1 goes to localhost (WebAuthn needs a hostname).
     r = client.get("/", headers={"Host": "127.0.0.1:8742"}, follow_redirects=False)
+    assert r.status_code == 307 and r.headers["location"] == f"{ORIGIN}/"
+    r = client.get("/", headers={"Host": "[::1]:8742"}, follow_redirects=False)
     assert r.status_code == 307 and r.headers["location"] == f"{ORIGIN}/"
     assert client.get("/healthz").status_code == 200
 
@@ -140,6 +223,32 @@ def test_launch_token_single_use(client: TestClient, ctx: AppContext) -> None:
         client.post("/auth/exchange", json={"token": "x" * 43}, headers={"Origin": ORIGIN}).status_code for _ in range(11)
     ]
     assert codes[:10] == [401] * 10 and codes[10] == 429
+
+
+
+CROSS_SITE = {"Origin": "https://evil.example", "Sec-Fetch-Site": "cross-site"}
+
+
+def test_refused_requests_never_use_up_the_owners_allowance(client: TestClient, ctx: AppContext) -> None:
+    """Audit 2026-11, S-05: any web page can send requests to localhost. Requests refused for their origin are not
+    counted, and requests without a session have their own bucket: none of them locks the owner out."""
+    csrf = login(client, ctx)
+    with TestClient(client.app, base_url=ORIGIN, raise_server_exceptions=False) as page:  # another tab, no cookie
+        for _ in range(400):
+            assert page.get("/api/session", headers=CROSS_SITE).status_code == 403
+            assert page.post("/api/vault/lock", json={}, headers=CROSS_SITE).status_code == 403
+        anonymous = [page.get("/api/session").status_code for _ in range(301)]
+    assert anonymous[:300] == [401] * 300 and anonymous[300] == 429  # still limited, in its own bucket
+    assert client.get("/api/session").status_code == 200
+    assert client.post("/api/vault/lock", json={}, headers=unsafe_headers(csrf)).status_code != 429
+    # The launch link: refused exchanges from another site do not count; `goulot open` still works.
+    for _ in range(50):
+        assert client.post("/auth/exchange", json={"token": "x" * 43}, headers=CROSS_SITE).status_code == 403
+        assert client.post("/auth/exchange", json={"token": "x" * 43},
+                           headers={"Origin": "https://evil.example"}).status_code == 403
+        assert client.get("/auth", headers=CROSS_SITE).status_code == 200  # the page itself is not counted
+    token = create_one_time_token(ctx.db, ctx.clock, "login")
+    assert client.post("/auth/exchange", json={"token": token}, headers={"Origin": ORIGIN}).status_code == 200
 
 
 def test_security_headers(client: TestClient, ctx: AppContext) -> None:

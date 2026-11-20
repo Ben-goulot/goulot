@@ -182,6 +182,7 @@ sources:
     enabled: true
     family: media
     url: https://feeds.feedburner.com/rsscna/engnews
+    publisher: focustaiwan.tw  # flux hébergé par FeedBurner : ses entrées gardent la fiabilité de Focus Taiwan
     lang: en
     auth: none
     frequency: 3h

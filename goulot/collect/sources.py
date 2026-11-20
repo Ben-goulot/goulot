@@ -17,7 +17,7 @@ from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
 from typing import Any
-from urllib.parse import quote, urlencode
+from urllib.parse import quote, urlencode, urlsplit
 
 import httpx2
 
@@ -26,6 +26,7 @@ from goulot.collect.base import Item, clean_text, domain_of, iso, parse_datetime
 from goulot.collect.sitematch import Site, match_sites
 from goulot.net.client import fetch
 from goulot.net.xml import parse_xml
+from goulot.pipeline.corroborate import domain_reliability
 
 log = logging.getLogger("goulot.collect")
 
@@ -626,13 +627,26 @@ def _atom_link(entry: Any) -> str:
     return ""
 
 
-def media_feed(client: httpx2.Client, source_id: str, url: str, lang: str, since: datetime) -> list[Item]:
+def media_feed(client: httpx2.Client, source_id: str, url: str, lang: str, since: datetime,
+               publisher: str = "") -> list[Item]:
     """A media feed as published (RSS 2.0, RSS 1.0 / RDF or Atom): title and summary only, the article page is never
     fetched. Unlike the search sources, nothing was selected by a query: the rule filter is stricter for these
-    items (`Item.queried`, goulot/collect/rules.py)."""
+    items (`Item.queried`, goulot/collect/rules.py). `publisher`: the medium's own domain when its feed is hosted
+    elsewhere (FeedBurner), from config/sources.yaml."""
+    publisher = publisher or domain_of(url)
     return [Item(source=source_id, kind="news", url=link, title=title, published_at=published, lang=lang[:20],
-                 excerpt=summary, domain=domain_of(link), queried=False)
+                 excerpt=summary, domain=feed_entry_domain(link, publisher), queried=False)
             for title, summary, link, published in _feed_entries(client, url, since)]
+
+
+def feed_entry_domain(link: str, publisher: str) -> str:
+    """The domain an entry of a medium's feed is credited to. An entry vouches for no more than the medium that
+    published it: a link to a more reliable site (« .gov ») is credited to the medium itself, which keeps the
+    feed's own reliability; a link to a less reliable site keeps that site's (audit 2026-11, S-07)."""
+    domain = domain_of(link)
+    if domain_reliability(domain, urlsplit(link).path) > domain_reliability(publisher):
+        return publisher
+    return domain
 
 
 def _feed_entries(client: httpx2.Client, url: str, since: datetime, missing_ok: bool = False
@@ -695,6 +709,8 @@ def registry_feed(client: httpx2.Client, source_id: str, url: str, label: str, l
     """A regulator's or an emergency service's feed, reduced to the entries that name a site of the chains."""
     items = []
     for title, summary, link, published in _feed_entries(client, url, since, missing_ok):
+        if domain_of(link) != domain_of(url):
+            continue  # a regulator's or a police feed links to its own pages only: elsewhere, not its record (S-07)
         matched = match_sites(f"{title} {summary}", sites, place_implied)
         if matched:
             items.append(_record(source_id, label, title, summary, link, published, lang, matched))
