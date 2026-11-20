@@ -53,7 +53,9 @@ class Settings:
     home: Path = field(default_factory=lambda: Path(os.environ.get("GOULOT_HOME") or _default_home()))
     log_dir_override: Path | None = None
     port: int = DEFAULT_PORT
-    bind_hosts: tuple[str, ...] = (LOOPBACK_V4,)
+    # Both loopbacks: browsers try ::1 first for `localhost`; a free [::1]:port could be taken by another local
+    # program posing as Goulot (audit 2026-11, S-01).
+    bind_hosts: tuple[str, ...] = (LOOPBACK_V4, LOOPBACK_V6)
     config_dir: Path = CONFIG_DIR
     frontend_dist: Path = FRONTEND_DIST
 
@@ -102,6 +104,7 @@ def validate_bind_hosts(hosts: tuple[str, ...]) -> None:
 
 def load_settings() -> Settings:
     port = int(os.environ.get("GOULOT_PORT", DEFAULT_PORT))
-    hosts = tuple(h.strip() for h in os.environ.get("GOULOT_BIND", LOOPBACK_V4).split(",") if h.strip())
+    bind = os.environ.get("GOULOT_BIND", f"{LOOPBACK_V4},{LOOPBACK_V6}")
+    hosts = tuple(h.strip() for h in bind.split(",") if h.strip())
     validate_bind_hosts(hosts)
     return Settings(port=port, bind_hosts=hosts)

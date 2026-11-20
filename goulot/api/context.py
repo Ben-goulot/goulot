@@ -55,7 +55,9 @@ def build_context(settings: Settings, clock: Clock | None = None) -> AppContext:
         vault=Vault(db),
         vault_tokens=VaultTokenService(db, clock),
         passkeys=PasskeyService(db, clock, settings.origin),
-        limiter=RateLimiter(clock, {"auth": AUTH_RATE_PER_MINUTE, "api": API_RATE_PER_MINUTE}),
+        limiter=RateLimiter(
+            clock, {"auth": AUTH_RATE_PER_MINUTE, "api": API_RATE_PER_MINUTE, "api_anon": API_RATE_PER_MINUTE}
+        ),
         budget=Budget(db, clock),
         llm_backend=lambda: live_backend(settings),
         http_client=lambda: build_client(load_allowlist(settings.config_dir)),

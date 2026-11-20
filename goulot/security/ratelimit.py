@@ -1,4 +1,5 @@
-"""Sliding-window rate limits: 10/min on authentication, 300/min on the API."""
+"""Sliding-window rate limits: 10/min on the launch-link exchange, 300/min on the API with a session, 300/min on
+the API without one (separate, so that refused requests never use up the owner's allowance)."""
 
 from __future__ import annotations
 

@@ -9,14 +9,18 @@ from __future__ import annotations
 
 import json
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 import httpx2
 
 from goulot.chain import service, store
+from goulot.collect import sources
+from goulot.collect.base import domain_of
 from goulot.collect.runner import run_cycle
 from goulot.db.connection import Database
 from goulot.llm.backend import ReplayBackend
@@ -68,6 +72,15 @@ def feed_routes(articles: list[dict[str, Any]]) -> dict[tuple[str, str], bytes]:
     return {(str(u.hostname), u.path): feed_rss(articles) if i == 0 else empty for i, u in enumerate(feeds)}
 
 
+@contextmanager
+def each_publisher_feed() -> Iterator[None]:
+    """The one feed of a scenario stands for each publisher's own feed (Reuters, ICIS, the fake sites): each entry is
+    credited to its link, as when the scenario was recorded, not to the medium whose feed carries it (audit 2026-11,
+    S-07). Scenarios and tests only."""
+    with mock.patch.object(sources, "feed_entry_domain", lambda link, publisher: domain_of(link)):
+        yield
+
+
 def http(scenario: dict[str, Any]) -> httpx2.Client:
     feeds = feed_routes(scenario["articles"])
     documents = [{k: v for k, v in d.items() if k not in ("id", "expect")} for d in scenario["federal_register"]]
@@ -103,7 +116,8 @@ def run(db: Database, budget: Budget, vault: Vault, backend: BatchBackend, *, bu
                         service.start_job(db, material_id), budget_name="dev")
     with db.transaction() as conn:
         store.validate_material(conn, material_id, acknowledge_injection=False)
-    run_cycle(db, http(scenario), lambda name: None, now)
+    with each_publisher_feed():
+        run_cycle(db, http(scenario), lambda name: None, now)
     triage.submit_pending(db, budget, backend, budget_name)
     wait_until_ended(backend, db, "triage", poll)
     triage.collect_pending(db, budget, backend, budget_name)

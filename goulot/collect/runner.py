@@ -217,15 +217,15 @@ def _fetchers(conn: sqlite3.Connection, now: datetime, secret: SecretGetter,
         "opendart": dart,
     }
     # The media feeds right after the other news sources, before measurements and policy acts.
-    media = {sid: _media(sid, str(src["url"]), str(src.get("lang") or ""))
+    media = {sid: _media(sid, str(src["url"]), str(src.get("lang") or ""), str(src.get("publisher") or ""))
              for sid, src in load_sources().items() if src.get("family") == MEDIA}
     news = [k for k in fetchers if k == "gdelt_doc"]
     return {**{k: fetchers[k] for k in news}, **media, **{k: v for k, v in fetchers.items() if k not in news}}
 
 
-def _media(source_id: str, url: str, lang: str) -> Callable[[httpx2.Client, datetime], list[Item]]:
+def _media(source_id: str, url: str, lang: str, publisher: str) -> Callable[[httpx2.Client, datetime], list[Item]]:
     def read(c: httpx2.Client, since: datetime) -> list[Item]:
-        return sources.media_feed(c, source_id, url, lang, since)
+        return sources.media_feed(c, source_id, url, lang, since, publisher)
 
     return read
 
