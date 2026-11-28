@@ -146,6 +146,6 @@ def inputs_check(conn: sqlite3.Connection, vault: Vault, seq: int) -> dict[str, 
         inputs = vault.decrypt_json(VERDICT_FIELD, row["id"], row["inputs_key_version"], row["inputs"])
     except DecryptionError:  # authenticated encryption: a changed byte fails here
         return {"status": "altered", "message": "données du calcul modifiées : leur déchiffrement échoue"}
-    if vault.inputs_digest(inputs) == digest:
+    if vault.inputs_digest_matches(inputs, digest):
         return {"status": "intact", "message": "données du calcul intactes : leur empreinte correspond au registre"}
     return {"status": "altered", "message": "données du calcul modifiées : leur empreinte ne correspond plus"}
