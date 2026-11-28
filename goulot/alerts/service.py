@@ -115,6 +115,17 @@ def reminder_alerts(expired_signals: int, at: datetime) -> list[Alert]:
                   "Goulot : un rappel t'attend dans l'app (coffre). Confirme ou clos ce qui doit l'être.")]
 
 
+def legal_alerts(new_notices: int, at: datetime) -> list[Alert]:
+    """A legal notice that concerns, or may concern, a supplier of Ma chaîne: neither the material, nor the company,
+    nor the kind of judgment (with the day's public bulletin they would name the supplier). The explanation and the
+    deadlines are in the vault."""
+    if new_notices <= 0:
+        return []
+    return [Alert("legal", f"legal-{at:%Y%m%dT%H%M%S}",
+                  "Goulot : une annonce légale du Bulletin officiel concerne peut-être un de tes fournisseurs. Ce "
+                  "qu'elle implique, et les délais à respecter, sont dans l'app (coffre).", urgent=True)]
+
+
 def event_alerts(conn: sqlite3.Connection) -> list[Alert]:
     out = []
     for e in conn.execute("SELECT id, material_id, title, place FROM public_events WHERE confirmation = 'confirmed' "
