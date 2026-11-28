@@ -444,3 +444,18 @@ nav .tab { white-space: nowrap; }
 .analyst-main { margin: 12px 0; padding: 10px 14px; border-left: 3px solid var(--accent); background: var(--row); border-radius: 0 8px 8px 0; }
 .analyst-main .eyebrow { margin-top: 0; }
 .analyst-main p { margin: 4px 0; }
+
+/* Legal notices of the suppliers (vault open): a serious judgment gets the alert edge, never the colour alone. */
+.card.legal {
+  border-left: 4px solid var(--neutral-border);
+}
+.card.legal.serious {
+  border-left-color: var(--amber);
+}
+.card.legal ol {
+  margin: 0.25rem 0 0.75rem 1.25rem;
+  padding: 0;
+}
+.card.legal li + li {
+  margin-top: 0.35rem;
+}

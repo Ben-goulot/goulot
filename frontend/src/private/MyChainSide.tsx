@@ -210,6 +210,7 @@ function blankSite(chain: MyChain, name: string, node: ChainNode | null): SiteDr
     name,
     role: node && LOGISTICS.has(node.node_type) ? "distributor" : "producer",
     company: "",
+    siren: "",
     aliases: [],
     city: "",
     country_iso2: node && node.country_iso2 !== "unknown" ? node.country_iso2 : "",

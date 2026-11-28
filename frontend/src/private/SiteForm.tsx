@@ -203,6 +203,20 @@ export function SiteForm(props: { chain: MyChain; draft: SiteDraft; onSave: (d: 
         Entreprise (envoyée seulement au niveau « ville, matière et entreprise »)
         <input value={site.company} maxLength={120} onChange={(e) => setSite({ ...site, company: e.target.value })} />
       </label>
+      {(site.country_iso2 === "FR" || site.country_iso2 === "" || site.siren) && (
+        <>
+          <label>
+            Numéro SIREN (entreprise française, 9 chiffres ; jamais envoyé : il sert à reconnaître ses annonces légales)
+            <input
+              inputMode="numeric"
+              value={site.siren ?? ""}
+              maxLength={11}
+              onChange={(e) => setSite({ ...site, siren: e.target.value.replace(/\D/g, "").slice(0, 9) })}
+            />
+          </label>
+          {site.siren && site.siren.length !== 9 && <p className="muted small">Un numéro SIREN a 9 chiffres.</p>}
+        </>
+      )}
       <label>
         Autres noms, dont la langue locale (séparés par des virgules)
         <input value={text.aliases} maxLength={600} onChange={(e) => setText({ ...text, aliases: e.target.value })} />

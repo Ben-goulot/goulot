@@ -8,6 +8,7 @@ export type Site = {
   name: string;
   role: "producer" | "processor" | "distributor" | "warehouse" | "port";
   company: string;
+  siren: string; // French company number, nine digits, or ""
   aliases: string[];
   city: string;
   country_iso2: string;

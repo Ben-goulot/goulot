@@ -117,7 +117,8 @@ def _lead_weeks(lead_days: float | None, coverage: dict[str, Any] | None) -> tup
 def compute(events: list[PersonalEvent], signals: list[dict[str, Any]], model: Model | None, revision: int | None,
             coverage: dict[str, Any] | None, *, commodities: set[str], instruments: set[str],
             delays: dict[str, dict[str, float]], last_prices: dict[str, float], today: date, verified: bool = True,
-            rules_only: bool = False) -> Personal:
+            rules_only: bool = False, legal: list[dict[str, Any]] | None = None) -> Personal:
+    """`legal`: certain legal notices of the suppliers of Ma chaîne (`goulot/private/legal.py`, `effects`)."""
     thr = float(coverage["price_threshold_pct"]) if coverage and coverage.get("price_threshold_pct") else \
         DEFAULT_THRESHOLD_PCT
     live = active_signals(signals, today)
@@ -202,6 +203,20 @@ def compute(events: list[PersonalEvent], signals: list[dict[str, Any]], model: M
                                 "title": retained_signal.reason, "public": False}
         touched_sites |= set(retained_signal.sites)
         pressure = max(pressure, sig_pressure)
+
+    for notice in legal or []:
+        found = _legal(notice, model, overrides, coverage)
+        if found is None:
+            continue
+        used.append(notice["id"])
+        target_list, retained_notice, notice_pressure = found
+        (anticipate if target_list == ANTICIPATE else potential).append(retained_notice)
+        exposures[notice["id"]] = {"exposure_pct": round(100 * retained_notice.exposure, 1), "s": 0,
+                                "s_perso": retained_notice.s_perso, "on_path": True,
+                                "x_weeks": round(retained_notice.x, 1), "sites": retained_notice.sites,
+                                "title": retained_notice.reason, "public": False}
+        touched_sites |= set(retained_notice.sites)
+        pressure = max(pressure, notice_pressure)
 
     chosen = anticipate or potential
     verdict = ANTICIPATE if anticipate else POTENTIAL if potential else RAS
@@ -291,6 +306,31 @@ def _signal(sig: dict[str, Any], model: Model | None, overrides: dict[str, float
     reason = f"Signal fournisseur : {label} chez {name}"
     return target, Retained(sig["id"], "physique", x_days / 7, x_days / 7, x_days / 7, window, assumed, e, 0,
                             s_perso, [site] if site else [], reason), 2 if s_perso >= 3 else 1
+
+
+def _legal(eff: dict[str, Any], model: Model | None, overrides: dict[str, float], coverage: dict[str, Any] | None
+           ) -> tuple[str, Retained, int] | None:
+    """A legal notice certain to concern a site of the user's paths, as a private confirmed event. Its severity has a
+    floor and a cap by kind of judgment: a safeguard keeps the company running and never calls for « Anticiper stock »
+    alone; a liquidation stops deliveries whatever the share."""
+    site = eff["site_id"]
+    if model is None or site not in model.sites:
+        return None
+    e = model.exposure.get(site, 0.0)
+    if e <= 0:
+        return None
+    floor, cap = int(eff["floor"]), int(eff["cap"])
+    s_perso = min(cap, max(floor, 3 if e >= HIGH_SHARE else 2 if e >= WEIGHS_SHARE else 0))
+    if s_perso < 2:
+        return None  # shown and explained in the vault, too small to change the verdict
+    d = model.private_delay(site, overrides)
+    x_days = d["days"] if d else 0.0
+    lead_w, assumed = _lead_weeks(d["lead_days"] if d else None, coverage)
+    window = x_days / 7 - lead_w
+    target = ANTICIPATE if cap >= 3 and s_perso >= 2 and e >= WEIGHS_SHARE and window <= 2 else POTENTIAL
+    reason = f"Annonce légale : {eff['label']} de {model.sites[site].name}"
+    return target, Retained(eff["id"], "physique", x_days / 7, x_days / 7, x_days / 7, window, assumed, e, 0,
+                            s_perso, [site], reason), 2 if s_perso >= 3 else 1
 
 
 def explain(v: Verdict, retained: list[Retained], model: Model | None, coverage: dict[str, Any] | None) -> str:

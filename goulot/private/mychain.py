@@ -58,6 +58,8 @@ class Site(_Strict):
     name: str = Field(min_length=1, max_length=120)
     role: Literal["producer", "processor", "distributor", "warehouse", "port"] = "producer"
     company: str = Field(default="", max_length=120)
+    # French company number (nine digits): the legal notices of the BODACC name a company by it (docs/SPEC.md, 11)
+    siren: str = Field(default="", pattern=r"^(\d{9})?$")
     aliases: list[str] = Field(default_factory=list, max_length=10)
     city: str = Field(default="", max_length=120)
     country_iso2: str = Field(default="", pattern=r"^([A-Z]{2})?$")
@@ -446,12 +448,12 @@ def my_country_shares(model: Model) -> dict[str, float]:
 
 # --- CSV import (in memory) -------------------------------------------------------------------------------------
 CSV_COLUMNS = ["site", "role", "entreprise", "ville", "pays", "latitude", "longitude", "fournit", "part_pct",
-               "delai_jours", "transport", "incoterm", "stock_jours", "surveillance", "maillon_chaine_type"]
+               "delai_jours", "transport", "incoterm", "stock_jours", "surveillance", "maillon_chaine_type", "siren"]
 CSV_TEMPLATE = (
     ";".join(CSV_COLUMNS) + "\n"
-    "Distributeur Exemple;distributeur;Exemple SA;Anvers;BE;;;moi;60;7;route;DAP;21;ville et matière;\n"
+    "Distributeur Exemple;distributeur;Exemple SA;Anvers;BE;;;moi;60;7;route;DAP;21;ville et matière;;\n"
     "Usine Exemple;producteur;Exemple Chemicals;Ningbo;CN;;;Distributeur Exemple;100;35;mer;FOB;;"
-    "ville et matière;\n"
+    "ville et matière;;\n"
 )
 _ROLES_FR = {"producteur": "producer", "transformateur": "processor", "distributeur": "distributor",
              "entrepot": "warehouse", "port": "port"}
@@ -509,6 +511,7 @@ def parse_csv(text: str) -> tuple[MyChain | None, list[str]]:
             "lat": _float(r.get("latitude")), "lon": _float(r.get("longitude")),
             "node_key": r.get("maillon_chaine_type") or None, "stock_days": _float(r.get("stock_jours")),
             "watch_level": _WATCH_FR.get(fold(r.get("surveillance", "")), "city_material"),
+            "siren": "".join(c for c in r.get("siren", "") if c.isdigit())[:9],  # « 901 908 350 » is fine
         })
     links = []
     for i, r in rows:

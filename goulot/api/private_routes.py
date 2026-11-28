@@ -24,7 +24,7 @@ from goulot.ledger import chain as ledger_chain
 from goulot.ledger import personal as ledger_personal
 from goulot.ledger import replay as ledger_replay
 from goulot.pipeline import assess
-from goulot.private import cities, coverage, matching, records
+from goulot.private import cities, coverage, legal, matching, records
 from goulot.private import refresh as private_refresh
 from goulot.private import service as private_service
 from goulot.private.mychain import (
@@ -75,6 +75,11 @@ class PriceBody(_Strict):
     unit: str = Field(default="t", max_length=12)
     quantity: float | None = Field(default=None, gt=0, le=1e9)
     site_id: str | None = Field(default=None, pattern=r"^[a-z0-9_-]{1,40}$")
+
+
+class LegalDecisionBody(_Strict):
+    site_id: str = Field(pattern=r"^[a-z0-9_-]{1,40}$")
+    decision: Literal["mine", "not_mine"]
 
 
 class FeedbackBody(_Strict):
@@ -248,6 +253,60 @@ def build_router(ctx: AppContext) -> APIRouter:
             }
 
         return guarded(read)  # type: ignore[no-any-return]
+
+    @router.get("/private/materials/{material_id}/legal")
+    def legal_notices(material_id: str) -> dict[str, Any]:
+        """Legal notices of the French suppliers of Ma chaîne, each explained (docs/SPEC.md, section 11)."""
+        m = material(material_id)
+
+        def read() -> dict[str, Any]:
+            with ctx.db.connect() as conn:
+                found = private_service.model(conn, ctx.vault, material_id)
+                cover = next((c for c in coverage.list_all(ctx.db, ctx.vault) if c["material_ref"] == material_id),
+                             None)
+                return legal.overview(conn, ctx.vault, material_id, found[1] if found else None, str(m["name"]),
+                                      cover, now().date())
+
+        return guarded(read)  # type: ignore[no-any-return]
+
+    @router.post("/private/materials/{material_id}/legal/{notice_id}")
+    def legal_decide(material_id: str, notice_id: str, body: LegalDecisionBody) -> dict[str, Any]:
+        """« C'est mon fournisseur » sets the notice's SIREN on the site (a new revision of Ma chaîne): the notice and
+        the next ones then count in the verdict. « Ce n'est pas lui » hides it for that site."""
+        material(material_id)
+        if not re.fullmatch(r"[A-Z0-9]{4,30}", notice_id):
+            raise HTTPException(404, "Annonce introuvable.")
+        with ctx.db.connect() as conn:
+            notice = conn.execute("SELECT id, siren FROM legal_notices WHERE id = ?", (notice_id,)).fetchone()
+        if notice is None:
+            raise HTTPException(404, "Annonce introuvable.")
+
+        def decide() -> dict[str, Any]:
+            with ctx.db.connect() as conn:
+                found = private_service.latest(conn, ctx.vault, material_id)
+            if found is None or body.site_id not in {s.id for s in found[1].sites}:
+                raise HTTPException(404, "Site introuvable dans Ma chaîne.")
+            if body.decision == "not_mine":
+                with ctx.db.transaction() as conn:
+                    legal.dismiss(conn, ctx.vault, material_id, body.site_id, notice_id)
+                recompute()
+                return {"revision": found[0], "siren_set": False}
+            if not notice["siren"]:
+                raise HTTPException(409, "Cette annonce ne donne pas de numéro SIREN : renseigne-le toi-même dans "
+                                         "la fiche du site.")
+            doc = legal.confirmed_doc(found[1], body.site_id, str(notice["siren"]))
+            if doc is None:
+                return {"revision": found[0], "siren_set": False}
+            try:
+                revision, result = private_service.save(ctx.db, ctx.vault, material_id, doc)
+            except private_service.NotReady as exc:
+                raise HTTPException(409, str(exc)) from None
+            if not revision:
+                raise HTTPException(409, " ".join(result.errors) or "Ma chaîne refusée.")
+            recompute()
+            return {"revision": revision, "siren_set": True}
+
+        return guarded(decide)  # type: ignore[no-any-return]
 
     @router.post("/private/materials/{material_id}/signals")
     def add_signal(material_id: str, body: SignalBody) -> dict[str, str]:

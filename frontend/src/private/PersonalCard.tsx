@@ -2,6 +2,7 @@ import { useState } from "react";
 import { api, ApiError } from "../api";
 import { clip } from "../chain/types";
 import type { LockedPersonal } from "../watch/types";
+import { LegalNotices } from "./LegalNotices";
 import { useMyChain } from "./MyChainSide";
 import { Locked, Pv, usePrivacy } from "./privacy";
 import { SIGNAL_LABELS, fmtPct, fmtWeeks, type Personal } from "./types";
@@ -104,6 +105,8 @@ function OpenCard(props: { materialId: string; onChain: () => void }) {
       ) : (
         <p className="muted">Pas encore de verdict personnel : déclare Ma chaîne, ta couverture ou un signal fournisseur.</p>
       )}
+
+      <LegalNotices materialId={props.materialId} onChanged={() => void my.load()} />
 
       {p.questions.length > 0 && (
         <div className="card">

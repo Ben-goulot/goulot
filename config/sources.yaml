@@ -476,6 +476,15 @@ sources:
     frequency: 3h
     use: Allemagne, Presseportal ; communiqués de la police et des pompiers, un flux par ville où les chaînes types ont un site (/rss/polizei/r/<ville>.rss2)
     notes: "flux de Cologne (« Köln ») lu depuis le Mac le 14 novembre 2026 ; aucune entrée ne nommait un site suivi ces semaines-là : utilité pas encore prouvée"
+  - id: bodacc
+    enabled: true
+    family: registry
+    url: https://bodacc-datadila.opendatasoft.com/api/explore/v2.1/catalog/datasets/annonces-commerciales/records
+    lang: fr
+    auth: none
+    frequency: 3h
+    use: France, Bulletin officiel des annonces civiles et commerciales (DILA, Licence Ouverte) ; tout le bulletin des procédures collectives de chaque jour, dimanche compris (sauvegarde, redressement, liquidation, plans, clôtures), gardé 50 jours dans la base et rapproché sur le Mac des fournisseurs français de Ma chaîne (goulot/private/legal.py) ; la question posée ne nomme aucune entreprise
+    notes: "API Opendatasoft sans clé (records, 100 par page, décalage limité à 10 000) ; filtre familleavis=\"collective\" and dateparution=date'AAAA-MM-JJ' ; jugement et listepersonnes sont du JSON dans une chaîne ; lu depuis le Mac le 28 novembre 2026 : 862 annonces le 26, 1 747 le 27, 439 le dimanche 22, 90 % avec leur SIREN"
   - id: opendart
     enabled: false
     family: registry

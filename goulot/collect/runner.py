@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Any
 import httpx2
 
 from goulot.chain import store
-from goulot.collect import hotspots, mofcom, sitematch, sources, tceq, weather
+from goulot.collect import bodacc, hotspots, mofcom, sitematch, sources, tceq, weather
 from goulot.collect.base import Item, enabled, fold, iso, load_sources
 from goulot.collect.rules import Rule, active_rules, foreign_names, match, material_names, title_only, too_old
 from goulot.db.connection import Database
@@ -171,6 +171,12 @@ def _fetchers(conn: sqlite3.Connection, now: datetime, secret: SecretGetter,
             return []
         return tceq.collect(db, c, "tceq_emissions", tceq_url, now, watched, material_names)
 
+    def legal_bulletin(c: httpx2.Client, since: datetime) -> list[Item]:
+        # The whole day's bulletin goes to the base; it is matched with Ma chaîne on the Mac, never sent to the watch.
+        if db is not None:
+            bodacc.collect(db, c, now)
+        return []
+
     def alerts(c: httpx2.Client, since: datetime) -> list[Item]:
         return weather.collect(db, c, now, watched) if db is not None else []
 
@@ -206,6 +212,7 @@ def _fetchers(conn: sqlite3.Connection, now: datetime, secret: SecretGetter,
         # Official records that name a site of the chains (pilot of 13 November 2026).
         "tceq_emissions": texas,
         "nws_alerts": alerts,
+        "bodacc": legal_bulletin,
         "presseportal_blaulicht": blaulicht,
         "opendart": dart,
     }
