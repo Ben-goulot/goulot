@@ -8,6 +8,7 @@ from datetime import UTC, datetime, timedelta
 
 import httpx2
 import pytest
+from fastapi.testclient import TestClient
 
 from goulot.alerts import channels, service
 from goulot.alerts.defang import defang
@@ -163,3 +164,28 @@ def test_circuit_breaker(ctx: AppContext) -> None:
         alerts = service.security_alerts(conn, 0)
     assert any("disjoncteur" in a.text for a in alerts)
     assert datetime.now(UTC)
+
+
+def test_personal_window_is_sent_but_never_kept_in_clear(client: TestClient, ctx: AppContext) -> None:
+    """Audit 2026-11, S-06: the personal action window is a private field. The message sent keeps it; the alerts
+    table, and the list served with the vault closed, do not."""
+    from types import SimpleNamespace
+
+    from tests.conftest import db_bytes, login
+    from tests.test_collect import validated_chain
+
+    login(client, ctx)
+    material_id = validated_chain(ctx)
+    at = datetime(2026, 11, 17, 10, tzinfo=UTC)
+    verdict = SimpleNamespace(verdict=SimpleNamespace(verdict="pot", window_weeks=3.0))
+    with ctx.db.transaction() as conn:
+        alerts = service.personal_alerts(conn, [(material_id, verdict)], at)
+    sent: list[str] = []
+    assert service.dispatch(ctx.db, alerts, sent.append, at) == 1
+    assert "Fenêtre d'action : 3 semaines" in sent[0] and "pour ton approvisionnement" in sent[0]
+    with ctx.db.connect() as conn:
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    assert "Fenêtre d'action : 3 semaines".encode() not in db_bytes(ctx.settings.db_path)
+    texts = [a["text"] for a in client.get("/api/alerts").json()]
+    assert any("pour ton approvisionnement" in t and "Fenêtre d'action dans le coffre" in t for t in texts)
+    assert not any("3 semaines" in t for t in texts)

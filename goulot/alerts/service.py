@@ -42,6 +42,9 @@ class Alert:
     text: str
     material_id: str | None = None
     urgent: bool = False
+    # What the database keeps when it must say less than the message sent: a personal action window is a private
+    # field (docs/SECURITY.md, vault), never written in clear (audit 2026-11, S-06).
+    stored_text: str | None = None
 
 
 Sender = Callable[[str], None]
@@ -92,18 +95,21 @@ def personal_alerts(conn: sqlite3.Connection, changed: Sequence[tuple[str, objec
         if (previous is None and verdict == "ras") or verdict == "unverified":
             continue  # a first calm is not news; « non vérifié » is already sent for the market verdict
         label = {"ant": "Anticiper stock", "pot": "Problème potentiel", "ras": "Rien à signaler"}[verdict]
-        text = f"Goulot · {_name(conn, material_id)} : {label} (pour ton approvisionnement)."
+        head = f"Goulot · {_name(conn, material_id)} : {label} (pour ton approvisionnement)."
         window = getattr(v, "window_weeks", None)
+        window_text = ""
         if verdict in ("ant", "pot") and window is not None:
-            text += (" Fenêtre d'action dépassée." if window < 0 else
-                     f" Fenêtre d'action : {window:.0f} semaine{'s' if window >= 2 else ''}.")
-        text += " Motif dans l'app."
+            window_text = (" Fenêtre d'action dépassée." if window < 0 else
+                           f" Fenêtre d'action : {window:.0f} semaine{'s' if window >= 2 else ''}.")
+        tail = " Motif dans l'app."
         row = conn.execute("SELECT break_in FROM verdicts WHERE material_id = ? AND scope = 'personal' "
                            "AND current = 1", (material_id,)).fetchone()
         if row and row[0]:
-            text += " (rodage)"
-        out.append(Alert("verdict", f"personal-{material_id}-{at:%Y%m%dT%H%M%S}", text, material_id,
-                         urgent=verdict == "ant"))
+            tail += " (rodage)"
+        # Sent with the window; kept without it: the window stays in the encrypted personal verdict.
+        out.append(Alert("verdict", f"personal-{material_id}-{at:%Y%m%dT%H%M%S}", head + window_text + tail,
+                         material_id, urgent=verdict == "ant",
+                         stored_text=(head + " Fenêtre d'action dans le coffre." + tail) if window_text else None))
     return out
 
 
@@ -213,8 +219,9 @@ def dispatch(db: Database, alerts: list[Alert], sender: Sender | None, at: datet
                     continue  # grouped: the app shows it; the next alert will carry the latest state
             text = "Goulot : un verdict a changé, ouvre l'app." if discreet and alert.material_id else alert.text
             text = defang(text)
+            kept = text if discreet and alert.material_id else defang(alert.stored_text or alert.text)
             conn.execute("INSERT INTO alerts (kind, material_id, dedupe_key, text, created_at) VALUES (?, ?, ?, ?, ?)",
-                         (alert.kind, alert.material_id, alert.dedupe_key, text, at.isoformat()))
+                         (alert.kind, alert.material_id, alert.dedupe_key, kept, at.isoformat()))
         error = ""
         if sender is not None:
             try:
