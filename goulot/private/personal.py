@@ -160,7 +160,9 @@ def compute(events: list[PersonalEvent], signals: list[dict[str, Any]], model: M
             buffers, lead_days = 0.0, None
         lead_w, assumed = _lead_weeks(lead_days, coverage)
         window = x / 7 - lead_w
-        absorbed = eff.duration_high < buffers
+        # A private event is never analysed (audit 2026-11, S-02): its duration is unknown, not short. The stocks of
+        # the path are then not assumed to absorb it.
+        absorbed = eff.duration_high < buffers and not (eff.duration_assumed and not pe.public)
         physical = on_path and s_perso >= 2 and not absorbed
         price = not rules_only and eff.p_up is not None and eff.rise_pct is not None and eff.rise_pct >= thr
         backed = ev.confirmed or ev.best_lineage >= 0.7

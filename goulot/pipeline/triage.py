@@ -136,8 +136,10 @@ def submit_pending(db: Database, budget: Budget, backend: BatchBackend, budget_n
         contexts: dict[str, tuple[dict[str, Any], str]] = {}
         judged: dict[str, list[Judged]] = {}
         copied: set[int] = set()
+        # An article that only a rule of Ma chaîne found (`rules_hit` empty) never goes to the AI: it is judged on
+        # the Mac (goulot/private/local_events.py; audit 2026-11, S-02).
         for a in conn.execute("SELECT * FROM articles WHERE status = 'new' AND kind IN ('news', 'policy') "
-                              "ORDER BY id LIMIT ?", (MAX_PER_BATCH,)).fetchall():
+                              "AND rules_hit != '[]' ORDER BY id LIMIT ?", (MAX_PER_BATCH,)).fetchall():
             if a["kind"] == "news" and headline_only(a["title"], a["excerpt"]):
                 _set_aside_headline(conn, a)  # stored before the decision of 4 November 2026
                 continue
