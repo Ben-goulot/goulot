@@ -367,10 +367,14 @@ def cmd_vault(settings: Settings, args: argparse.Namespace) -> None:
                 proven = consume_one_time_token(conn, code.strip(), "rekey", _clock().time())
         if not proven:
             sys.exit("Preuve refusée : rien n'a changé.")
+        print("Toutes les clés du coffre vont être renouvelées et vos données privées rechiffrées (quelques secondes).")
         recovery_key = vault.new_recovery_key()
         if _show_and_confirm_recovery(recovery_key):
             vault.mark_recovery_confirmed()
-            print("✅ Nouvelle clé confirmée ; l'ancienne ne fonctionne plus.")
+            print("✅ Nouvelle clé confirmée ; l'ancienne n'ouvre plus cette base, ni rien de ce qui y sera écrit.")
+            print("   Limite : une sauvegarde faite avant aujourd'hui (Time Machine, dossier « backups »)\n"
+                  "   reste lisible avec l'ancienne clé, pour les données de sa date. Si l'ancienne clé a pu\n"
+                  "   fuiter, supprimez ces anciennes sauvegardes.")
         else:
             print("🟠 Clé non confirmée : relancez la commande.")
 
