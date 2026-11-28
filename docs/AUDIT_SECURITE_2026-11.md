@@ -3,7 +3,7 @@
 Audit indépendant, mené pour l'utilisateur de Goulot et non pour l'équipe qui a écrit le code. Je n'ai fait confiance ni aux commentaires du code, ni à `docs/SECURITY.md`, ni aux tests existants : chaque affirmation ci-dessous vient du code lui-même, d'un essai, ou est marquée « plausible ».
 
 - **Version auditée :** branche `main`, commit `b2eaef3` (17 novembre 2026), dont les ajouts récents jamais audités : registres officiels (Texas, police et pompiers allemands, bourse coréenne), identité des usines par l'EPA, alertes météo américaines.
-- **Rien n'a été corrigé pendant l'audit.** Corrections faites ensuite, à ta demande : S-01, S-05 et S-07 (20 novembre 2026, voir chaque constat). Aucune donnée réelle n'a été utilisée : ni ton trousseau, ni ta base, ni l'app installée. Les exemples sont fictifs.
+- **Rien n'a été corrigé pendant l'audit.** Corrections faites ensuite, à ta demande : S-01, S-05 et S-07 le 20 novembre 2026 ; S-02 (option a), S-03 (avec ton accord), S-04, S-06 et S-08 le 28 novembre 2026. Voir chaque constat. Aucune donnée réelle n'a été utilisée : ni ton trousseau, ni ta base, ni l'app installée. Les exemples sont fictifs.
 
 ## En bref
 
@@ -28,7 +28,7 @@ S'y ajoutent quatre constats faibles et quelques remarques.
 | Faible | gêne, fuite mineure, ou attaque qui suppose déjà beaucoup |
 | Information | bon à savoir, rien d'urgent |
 
-- **Prouvé** : j'ai écrit un essai qui montre le problème. Il passait le 17 novembre, et échoue une fois le problème corrigé (c'est le cas depuis le 20 novembre pour S-05 et S-07).
+- **Prouvé** : j'ai écrit un essai qui montre le problème. Il passait le 17 novembre, et échoue une fois le problème corrigé (c'est le cas pour les six preuves depuis le 28 novembre).
 - **Plausible** : déduit du code, sans démonstration complète, faute de pouvoir tester sans toucher à l'installation réelle.
 
 Les preuves sont dans `docs/audit_2026-11/`, à lancer depuis la copie de travail :
@@ -48,13 +48,13 @@ Les deux utilisent un trousseau factice, une base temporaire et aucun réseau. L
 | N° | Sévérité | Constat | Statut |
 | --- | --- | --- | --- |
 | S-01 | Moyenne | Port IPv6 `[::1]:8742` libre : un autre programme peut se faire passer pour Goulot | prouvé, **corrigé** |
-| S-02 | Moyenne | Articles et événements trouvés seulement grâce à Ma chaîne envoyés à l'IA | prouvé |
-| S-03 | Moyenne | Nouvelle clé de secours sans nouvelle clé maîtresse | prouvé |
-| S-04 | Moyenne | Publication : du code tiers tourne avec le droit de certifier l'archive | plausible |
+| S-02 | Moyenne | Articles et événements trouvés seulement grâce à Ma chaîne envoyés à l'IA | prouvé, **corrigé** |
+| S-03 | Moyenne | Nouvelle clé de secours sans nouvelle clé maîtresse | prouvé, **corrigé** |
+| S-04 | Moyenne | Publication : du code tiers tourne avec le droit de certifier l'archive | plausible, **corrigé** |
 | S-05 | Faible | N'importe quel site web peut épuiser les limites de débit de Goulot | prouvé, **corrigé** |
-| S-06 | Faible | Fenêtre d'action personnelle en clair dans la base, visible coffre fermé | prouvé |
+| S-06 | Faible | Fenêtre d'action personnelle en clair dans la base, visible coffre fermé | prouvé, **corrigé** |
 | S-07 | Faible | Un flux de presse emprunte la fiabilité du site vers lequel il pointe | prouvé, **corrigé** |
-| S-08 | Faible | Erreurs journalisées avec leur message complet | plausible |
+| S-08 | Faible | Erreurs journalisées avec leur message complet | plausible, **corrigé** |
 | S-09 | Information | Cookie de session envoyé à tous les serveurs de `localhost` | prouvé par lecture |
 | S-10 | Information | Accès au trousseau accordé à un interpréteur Python partagé | plausible |
 | R-1 à R-5 | Information | Remarques mineures | lecture du code |
@@ -141,6 +141,14 @@ Mais la même spécification promet que l'IA « ne juge que le marché ». Il y 
 
 Test à ajouter : un événement hors de `public_events` n'est jamais dans `due_events` ; une valeur canari d'article privé n'apparaît dans aucune requête IA.
 
+**Corrigé le 28 novembre 2026, option (a), ton choix.**
+- Un article trouvé seulement par une règle de Ma chaîne ne part plus au tri : le Mac en fait un événement privé, dont le type (incendie, grève, inondation…) vient des mots de l'article (`goulot/private/local_events.py`).
+- Seuls les événements publics peuvent être analysés. Un événement public qui touche un de tes gros fournisseurs garde son seuil abaissé : il est sur la chaîne type de toute façon.
+- Un article public ne rejoint jamais un événement privé : sinon le texte privé entrerait dans le dossier d'analyse.
+- Le rapprochement avec tes sites se fait sur le texte même de l'article.
+- Contrepartie : sans l'IA, la durée d'un événement privé est inconnue. Pour ne pas conclure trop vite à « Rien à signaler », le Mac ne suppose plus que les stocks du chemin l'absorbent.
+- Essais : `tests/security/test_private_articles_stay_local.py`, et l'essai canari de Ma chaîne, qui exige désormais que l'événement privé n'apparaisse dans aucun prompt.
+
 ---
 
 ## S-03 · Moyenne · Une nouvelle clé de secours ne change pas la clé maîtresse (prouvé)
@@ -174,6 +182,13 @@ Le registre ne peut pas être re-chiffré : ses entrées privées anciennes rest
 
 Test à ajouter : après renouvellement, l'ancienne clé appliquée à une ancienne sauvegarde ne déchiffre aucune donnée écrite après.
 
+**Corrigé le 28 novembre 2026, avec ton accord.**
+- `vault new-recovery-key` tire une nouvelle clé maîtresse, une nouvelle clé de données et une nouvelle clé HMAC du registre, puis rechiffre toutes les tables privées (`goulot/vault/rotation.py`).
+- Le registre garde ses chiffrés ; ses anciennes clés restent enveloppées par la nouvelle clé maîtresse, et une empreinte de verdict se vérifie avec la clé de son jour.
+- La nouvelle clé maîtresse attend dans un second élément du trousseau jusqu'à l'enregistrement de la base : une coupure de courant à n'importe quel moment laisse un coffre qui s'ouvre.
+- La commande dit honnêtement la limite qui reste : une ancienne sauvegarde reste lisible avec l'ancienne clé, pour les données de sa date.
+- Essais : `tests/security/test_key_rotation.py`, dont un essai qui oblige à ajouter toute future table chiffrée à la rotation.
+
 ---
 
 ## S-04 · Moyenne · La publication fait tourner du code tiers avec le droit de certifier l'archive (plausible)
@@ -200,6 +215,13 @@ L'étape `sign` vérifie seulement que l'archive a bien été certifiée par ce 
 1. Sortir `pytest`, `npm test` et `check_schemas` dans une étape **sans** `id-token` ni `attestations`.
 2. Construire l'archive deux fois, dans deux étapes indépendantes, et exiger des empreintes identiques avant de la certifier. Une construction déterministe existe déjà (`packaging.py`).
 3. Ajouter au résumé d'approbation la liste des fichiers changés depuis la version précédente, interface comprise.
+
+**Corrigé le 28 novembre 2026 (points 1 et 3).**
+- Les tests et la compilation de l'interface tournent dans des étapes sans aucun jeton.
+- L'étape qui certifie l'archive n'installe que les bibliothèques d'exécution, celles que ton Mac installe aussi.
+- La page d'approbation liste les fichiers changés depuis la dernière version.
+- Point 2 remis à plus tard : je n'ai pas pu vérifier, hors de GitHub, que l'interface se compile deux fois à l'identique. Une compilation de l'interface piégée reste possible, freinée par les versions figées et les 7 jours de recul.
+- Essai : `test_workflow_permissions_least_privilege` (`tests/security/test_release_chain.py`). Le nouveau workflow ne sera vu en vrai qu'à la prochaine publication.
 
 ---
 
@@ -260,6 +282,8 @@ L'affichage de la fenêtre coffre fermé est prévu par la spécification (vue c
 - Ne montrer le texte complet des alertes personnelles que coffre ouvert.
 - Sinon, aligner `docs/SECURITY.md` sur ce qui est réellement fait.
 
+**Corrigé le 28 novembre 2026.** Le message Telegram ou e-mail garde la fenêtre ; la table `alerts` garde « Fenêtre d'action dans le coffre ». Essai : `test_personal_window_is_sent_but_never_kept_in_clear`.
+
 ---
 
 ## S-07 · Faible · Un flux de presse emprunte la fiabilité du site vers lequel il pointe (prouvé)
@@ -302,6 +326,8 @@ Or les identifiants de sites de Ma chaîne sont fabriqués à partir des noms de
 **Statut.** Plausible : je n'ai pas trouvé d'erreur concrète qui le déclenche aujourd'hui.
 
 **Correction proposée.** Pour les routes `/api/private/` et les modules `private/`, `vault/` et `compliance/`, ne journaliser que le type d'erreur et l'emplacement (fichier et ligne), sans message. Test : une erreur provoquée avec une valeur canari ne la laisse pas dans le journal.
+
+**Corrigé le 28 novembre 2026, plus largement que proposé.** Partout, et pas seulement sur les routes privées, une erreur imprévue n'est journalisée que par son type et ses emplacements (fichier, ligne, fonction), jamais par son message. Essai : `test_an_error_message_never_reaches_the_log`.
 
 ---
 

@@ -136,3 +136,27 @@ def test_dependencies_allowlist() -> None:
     for path, meta in npm_lock["packages"].items():
         if path:
             assert meta.get("integrity", "").startswith("sha512-") or meta.get("link"), path
+
+
+def test_an_error_message_never_reaches_the_log(tmp_path: Path) -> None:
+    """Audit 2026-11, S-08: an unexpected error is logged with its type and frames, never its message, which may
+    carry a private value that redaction cannot recognize."""
+    import logging
+
+    from goulot.security.logs import setup_logging
+
+    path = setup_logging(tmp_path / "logs")
+    log = logging.getLogger("goulot.test")
+    sites = {"alpha": 1}
+    try:
+        try:
+            sites["canary-supplier-5k8m"]
+        except KeyError as exc:
+            raise RuntimeError("while reading CANARY-SITE-7F3A") from exc
+    except RuntimeError:
+        log.exception("unhandled error: %s", "RuntimeError")
+    for handler in logging.getLogger().handlers:
+        handler.flush()
+    text = path.read_text(encoding="utf-8")
+    assert "unhandled error: RuntimeError" in text and "KeyError" in text and "test_secrets_logs_files.py" in text
+    assert "canary-supplier-5k8m" not in text and "CANARY-SITE-7F3A" not in text

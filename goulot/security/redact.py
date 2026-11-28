@@ -5,6 +5,8 @@ from __future__ import annotations
 import logging
 import re
 import threading
+import traceback
+from types import TracebackType
 
 REDACTED = "[expurgé]"
 
@@ -44,8 +46,33 @@ def redact(text: str) -> str:
     return text
 
 
+MAX_CHAIN = 5
+
+
+def bare_traceback(exc_info: tuple[type[BaseException], BaseException, TracebackType | None]
+                   | tuple[None, None, None]) -> str:
+    """Where an error happened, never what it said: the type of each exception of the chain and, for each frame,
+    the file, line and function. An exception's message may carry a private value (a site of Ma chaîne is known by
+    an identifier made from its supplier's name; a `KeyError` prints it), which redaction cannot recognize
+    (audit 2026-11, S-08)."""
+    _, exc, _ = exc_info
+    parts: list[str] = []
+    seen: set[int] = set()
+    while exc is not None and id(exc) not in seen and len(parts) < MAX_CHAIN:
+        seen.add(id(exc))
+        frames = [f"  {f.filename}:{f.lineno} in {f.name}" for f in traceback.extract_tb(exc.__traceback__)]
+        parts.append("\n".join(["Traceback (message not logged):", *frames, type(exc).__qualname__]))
+        exc = exc.__cause__ or (None if exc.__suppress_context__ else exc.__context__)
+    return "\n-- raised while handling --\n".join(reversed(parts))
+
+
 class RedactingFormatter(logging.Formatter):
-    """Formats the full record (message, arguments, traceback), then redacts the result."""
+    """Formats the full record (message, arguments, traceback reduced to its frames), then redacts the result."""
 
     def format(self, record: logging.LogRecord) -> str:
         return redact(super().format(record))
+
+    def formatException(
+            self, ei: tuple[type[BaseException], BaseException, TracebackType | None] | tuple[None, None, None]
+    ) -> str:
+        return bare_traceback(ei)
