@@ -44,7 +44,7 @@ from goulot.pipeline.assess import Allowance
 from goulot.pipeline.visibility import serious_event
 from goulot.prices import collect as price_collect
 from goulot.private import legal as private_legal
-from goulot.private import matching, records
+from goulot.private import local_events, matching, records
 from goulot.private import refresh as private_refresh
 from goulot.private import service as private_service
 from goulot.private.personal import expiring
@@ -134,6 +134,7 @@ def process(ctx: AppContext, now: datetime) -> None:
     allowance = allowance_for(mode.mode)
     with ctx.db.transaction() as conn:
         grouping.events_from_measurements(conn, now)
+        local_events.group_private_articles(conn)  # found only through Ma chaîne: judged on the Mac, never by AI
     try:
         std = ctx.llm_backend()
     except MissingAPIKey:
