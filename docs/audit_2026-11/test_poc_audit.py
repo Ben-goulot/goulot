@@ -4,7 +4,7 @@
 Run from the repository root:
     PYTHONPATH=. uv run pytest docs/audit_2026-11/test_poc_audit.py -q -p no:cacheprovider --rootdir .
 
-Each proof passed on b2eaef3 and fails once its finding is fixed: since 20 November 2026, A (S-05) and E (S-07).
+Each proof passed on b2eaef3 and fails once its finding is fixed: all six since 28 November 2026.
 """
 
 from __future__ import annotations
