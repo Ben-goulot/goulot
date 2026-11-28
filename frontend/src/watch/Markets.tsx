@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { api, ApiError } from "../api";
 import { clip } from "../chain/types";
 import { DeleteMaterial, setWatched } from "./Lifecycle";
+import { Icon } from "../ui/Icon";
 import { WorldHotspots } from "./WorldHotspots";
 import { RANK_LABEL, signed, verdictClass, watchLabel, type MarketRow, type SeriesPayload } from "./types";
 
@@ -22,7 +23,7 @@ export function Sparkline(props: { series: SeriesPayload }) {
   );
 }
 
-export function Markets(props: { onOpen: (id: string) => void; onChain: (id: string) => void; onAdd: () => void }) {
+export function Markets(props: { onOpen: (id: string) => void; onChain: (id: string) => void; onAdd: () => void; onTour?: () => void }) {
   const [rows, setRows] = useState<MarketRow[] | null>(null);
   const [archived, setArchived] = useState<{ id: string; name: string; cas: string; open_advice: number }[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -41,15 +42,91 @@ export function Markets(props: { onOpen: (id: string) => void; onChain: (id: str
     return () => window.clearInterval(id);
   }, []);
 
-  if (!rows) return <section className="panel">{error ?? "Chargement…"}</section>;
+  if (!rows) {
+    return (
+      <section className="panel">
+        {error ?? (
+          <div className="loading" aria-busy="true" aria-label="Chargement des marchés">
+            <span className="line big" />
+            <span className="line w80" />
+            <span className="line w60" />
+            <span className="line w80" />
+            <span className="line w40" />
+          </div>
+        )}
+      </section>
+    );
+  }
   const breakIn = rows.some((r) => r.verdict?.break_in);
+  const counts = summarize(rows);
 
   return (
     <section className="panel">
-      <h2>Marchés</h2>
+      <div className="home-head">
+        <div>
+          <h2>{greeting()}</h2>
+          <p className="lead">{headline(rows.length, counts)}</p>
+        </div>
+        {rows.length > 0 && (
+          <button className="primary with-icon" onClick={props.onAdd}>
+            <Icon name="plus" size={16} /> Ajouter une matière
+          </button>
+        )}
+      </div>
+      {rows.length > 0 && (
+        <ul className="summary" aria-label="Résumé des verdicts">
+          <li className={counts.ant > 0 ? "ant" : ""}>
+            <span className="n">{counts.ant}</span>
+            <span className="what"><span className="badge ant">Anticiper stock</span></span>
+          </li>
+          <li className={counts.pot > 0 ? "pot" : ""}>
+            <span className="n">{counts.pot}</span>
+            <span className="what"><span className="badge pot">Problème potentiel</span></span>
+          </li>
+          <li className="ok">
+            <span className="n">{counts.ras}</span>
+            <span className="what"><span className="badge neutral">Rien à signaler</span></span>
+          </li>
+          {counts.unverified > 0 && (
+            <li className="pot">
+              <span className="n">{counts.unverified}</span>
+              <span className="what"><span className="badge unverified">Non vérifié</span></span>
+            </li>
+          )}
+          {counts.pending > 0 && (
+            <li>
+              <span className="n">{counts.pending}</span>
+              <span className="what">en attente (chaîne à valider ou premier cycle)</span>
+            </li>
+          )}
+        </ul>
+      )}
       {breakIn && <p className="muted">Rodage : les verdicts des 90 premiers jours sont à prendre avec recul.</p>}
       {rows.length === 0 ? (
-        <p className="muted">Aucune matière suivie pour l'instant.</p>
+        <div className="empty">
+          <svg className="empty-art" viewBox="0 0 132 72" aria-hidden="true">
+            <path className="a" d="M6 14c22 0 30 18 60 18s38-18 60-18" />
+            <path className="a" d="M6 58c22 0 30-18 60-18s38 18 60 18" />
+            <path className="b" d="M6 36h46" />
+            <path className="b" d="M80 36h46" />
+            <circle className="c" cx="66" cy="36" r="5" />
+          </svg>
+          <h3>Aucune matière suivie pour l'instant</h3>
+          <p>
+            Ajoute une matière par son nom ou son numéro CAS : Goulot reconstruit sa chaîne d'approvisionnement, puis la
+            surveille toutes les 3 heures.
+          </p>
+          <div className="row">
+            <button className="primary with-icon" onClick={props.onAdd}>
+              <Icon name="plus" size={16} /> Ajouter ma première matière
+            </button>
+            {props.onTour && (
+              <button className="with-icon" onClick={props.onTour}>
+                <Icon name="play" size={14} /> Voir la visite guidée
+              </button>
+            )}
+          </div>
+        </div>
       ) : (
         <table className="watchlist">
           <thead>
@@ -136,9 +213,6 @@ export function Markets(props: { onOpen: (id: string) => void; onChain: (id: str
           </li>
         </ul>
       )}
-      <button className="primary" onClick={props.onAdd}>
-        Ajouter une matière
-      </button>
       <WorldHotspots />
       {archived.length > 0 && (
         <>
@@ -157,6 +231,35 @@ export function Markets(props: { onOpen: (id: string) => void; onChain: (id: str
       )}
     </section>
   );
+}
+
+type Counts = { ant: number; pot: number; ras: number; unverified: number; pending: number };
+
+/** Verdict counts of the watch list; a chain still to validate, or no verdict yet, counts as pending. */
+export function summarize(rows: Pick<MarketRow, "status" | "verdict">[]): Counts {
+  const c: Counts = { ant: 0, pot: 0, ras: 0, unverified: 0, pending: 0 };
+  for (const r of rows) {
+    const v = r.status === "validated" ? r.verdict?.verdict : undefined;
+    if (v === "ant" || v === "pot" || v === "ras" || v === "unverified") c[v] += 1;
+    else c.pending += 1;
+  }
+  return c;
+}
+
+export function greeting(now: Date = new Date()): string {
+  const h = now.getHours();
+  return h >= 18 || h < 5 ? "Bonsoir" : "Bonjour";
+}
+
+/** One sentence that says where things stand, the most urgent first. */
+export function headline(total: number, c: Counts): string {
+  if (total === 0) return "Bienvenue. Commence par ajouter une matière à surveiller.";
+  const followed = `${total} matière${total > 1 ? "s" : ""} suivie${total > 1 ? "s" : ""}`;
+  if (c.ant > 0) return `${followed} · ${c.ant} demande${c.ant > 1 ? "nt" : ""} d'anticiper du stock.`;
+  if (c.pot > 0) return `${followed} · ${c.pot} à surveiller, tu as le temps de te couvrir.`;
+  if (c.unverified > 0) return `${followed} · veille non vérifiée depuis plus de 12 h : regarde Réglages.`;
+  if (c.ras > 0 && c.pending === 0) return `${followed} · rien à signaler pour l'instant.`;
+  return `${followed} · premiers verdicts après le prochain cycle de veille.`;
 }
 
 export function Pressure(props: { value: number; label: string }) {

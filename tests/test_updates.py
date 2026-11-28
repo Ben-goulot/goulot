@@ -118,3 +118,16 @@ def test_settings_routes(client: TestClient, ctx: AppContext) -> None:
     assert client.put("/api/settings/update-mode", json={"mode": "x"}, headers=unsafe_headers(csrf)).status_code == 422
     labels = {i["label"] for i in client.get("/api/security/report").json()["items"]}
     assert {"Écoute réseau", "Coffre", "Mises à jour", "Dépense IA du mois", "Registre des conseils"} <= labels
+
+
+def test_welcome_tour_setting(client: TestClient, ctx: AppContext) -> None:
+    assert client.get("/api/settings/welcome").status_code == 401  # no session, no answer
+    csrf = login(client, ctx)
+    assert client.get("/api/settings/welcome").json()["show"] is True  # first visit
+    put = client.put("/api/settings/welcome", json={"dismissed": True}, headers=unsafe_headers(csrf))
+    assert put.status_code == 200
+    assert client.get("/api/settings/welcome").json()["show"] is False  # « Ne plus afficher », any browser
+    assert client.put("/api/settings/welcome", json={"dismissed": False}, headers=unsafe_headers(csrf)).status_code == 200
+    assert client.get("/api/settings/welcome").json()["show"] is True  # « Revoir la visite » in Réglages
+    assert client.put("/api/settings/welcome", json={"dismissed": True}).status_code == 403  # CSRF token required
+    assert client.put("/api/settings/welcome", json={"dismissed": 1, "x": 2}, headers=unsafe_headers(csrf)).status_code == 422

@@ -12,6 +12,9 @@ import { Sheet } from "./watch/Sheet";
 import { SystemSettings } from "./watch/SystemSettings";
 import { WatchSettings } from "./watch/WatchSettings";
 import { PrivacyContext } from "./private/privacy";
+import { Icon, Logo } from "./ui/Icon";
+import { seenThisSession, shouldOpen } from "./welcome/tour";
+import { Welcome } from "./welcome/Welcome";
 
 const POLL_MS = 60_000;
 const HIDDEN_LOCK_MS = 5 * 60_000;
@@ -47,6 +50,7 @@ export default function App() {
   const [status, setStatus] = useState<VaultStatus | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [presenting, setPresenting] = useState(false);
+  const [welcome, setWelcome] = useState<{ open: boolean; dismissed: boolean }>({ open: false, dismissed: false });
   const grant = useRef<string | undefined>(undefined);
   const hiddenSince = useRef<number | null>(null);
 
@@ -74,6 +78,10 @@ export default function App() {
         await loadSession();
         await refresh();
         setReady(true);
+        api.get<{ show: boolean }>("/api/settings/welcome").then(
+          (w) => setWelcome({ open: shouldOpen(w.show, seenThisSession()), dismissed: !w.show }),
+          () => undefined,
+        );
       } catch (e) {
         setFatal(e instanceof Error ? e.message : "Erreur.");
       }
@@ -146,21 +154,33 @@ export default function App() {
 
   if (fatal) {
     return (
-      <main className="center">
+      <main className="center splash">
+        <Logo size={44} />
         <h1>Goulot</h1>
         <p className="panel">{fatal}</p>
-        <p className="muted">Dans le Terminal : « ./bin/goulot open ».</p>
+        <p className="muted">
+          Dans le Terminal, tape <kbd>goulot open</kbd> : un nouveau lien d'accès s'ouvre dans le navigateur.
+        </p>
       </main>
     );
   }
-  if (!ready || !status) return <main className="center muted">Chargement…</main>;
+  if (!ready || !status) {
+    return (
+      <main className="center splash muted" aria-busy="true">
+        <Logo size={44} />
+        Ouverture de Goulot…
+      </main>
+    );
+  }
 
   const vaultOpen = status.unlocked && hasVaultToken();
   return (
     <PrivacyContext.Provider value={{ vaultOpen, presenting, unlock: () => void unlock() }}>
       <div className={presenting ? "app presenting" : "app"}>
       <header className="topbar">
-        <span className="brand">Goulot</span>
+        <button className="brand" onClick={() => go("accueil")} aria-label="Goulot, retour aux marchés">
+          <Logo /> Goulot
+        </button>
         <nav aria-label="Écrans">
           {NAV.map((item) => {
             const active = item.match(page);
@@ -173,17 +193,43 @@ export default function App() {
         </nav>
         <div className="top-right">
           <TopStatus />
-          <button className={presenting ? "pill presenting-on" : "pill closed"} onClick={() => setPresenting(!presenting)} title="Touche P">
-            Mode présentation
+          <button
+            className={presenting ? "pill presenting-on" : "pill closed"}
+            onClick={() => setPresenting(!presenting)}
+            title="Touche P"
+            aria-pressed={presenting}
+            aria-label="Mode présentation"
+          >
+            <Icon name="eye-off" size={16} /> <span className="pill-text">Mode présentation</span>
           </button>
           <VaultPill status={status} onUnlock={unlock} onLock={lock} />
+          <button
+            className="icon-button"
+            onClick={() => setWelcome((w) => ({ ...w, open: true }))}
+            aria-label="Revoir la visite guidée"
+            title="Visite guidée"
+          >
+            <Icon name="help" size={20} />
+          </button>
         </div>
       </header>
       {presenting && <p className="banner presenting-banner">Mode présentation : noms et chiffres floutés, même coffre ouvert. Touche P pour en sortir.</p>}
-      {message && <p className="banner">{message}</p>}
+      {message && (
+        <p className="banner" role="status">
+          <span>{message}</span>
+          <button className="icon-button" onClick={() => setMessage(null)} aria-label="Fermer le message">
+            <Icon name="close" size={16} />
+          </button>
+        </p>
+      )}
       <main className={page === "accueil" || page === "ajout" || page === "reglages" ? "content" : "content wide"}>
         {page === "accueil" && (
-          <Markets onOpen={(id) => go(`matiere/${id}`)} onChain={(id) => go(`chaine/${id}`)} onAdd={() => go("ajout")} />
+          <Markets
+            onOpen={(id) => go(`matiere/${id}`)}
+            onChain={(id) => go(`chaine/${id}`)}
+            onAdd={() => go("ajout")}
+            onTour={() => setWelcome((w) => ({ ...w, open: true }))}
+          />
         )}
         {page.startsWith("matiere/") && (
           <Sheet
@@ -205,6 +251,15 @@ export default function App() {
             <SystemSettings />
             <VaultPage status={status} grant={grant} refresh={refresh} onUnlock={unlock} setMessage={setMessage} />
             <Secrets />
+            <section className="panel tour-again">
+              <div>
+                <h2>Visite guidée</h2>
+                <p className="muted">Un film d'une trentaine de secondes sur les fonctions principales.</p>
+              </div>
+              <button className="with-icon" onClick={() => setWelcome((w) => ({ ...w, open: true }))}>
+                <Icon name="play" size={14} /> Revoir la visite
+              </button>
+            </section>
           </>
         )}
       </main>
@@ -217,6 +272,7 @@ export default function App() {
           sont pas des données publiées par ces sources.
         </p>
       </footer>
+      {welcome.open && <Welcome dismissed={welcome.dismissed} onClose={(dismissed) => setWelcome({ open: false, dismissed })} />}
       </div>
     </PrivacyContext.Provider>
   );
@@ -231,13 +287,13 @@ function VaultPill(props: { status: VaultStatus; onUnlock: () => void; onLock: (
     const minutes = Math.max(1, Math.ceil(status.expires_in / 60));
     return (
       <button className="pill open" onClick={props.onLock} title="Fermer le coffre">
-        🔓 Coffre ouvert · {minutes} min
+        <Icon name="unlock" size={16} /> Coffre ouvert · {minutes} min
       </button>
     );
   }
   return (
     <button className="pill closed" onClick={props.onUnlock} title="Ouvrir avec Touch ID">
-      🔒 Coffre fermé
+      <Icon name="lock" size={16} /> Coffre fermé
     </button>
   );
 }

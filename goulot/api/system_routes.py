@@ -32,6 +32,15 @@ class ModeBody(BaseModel):
     mode: Literal["auto", "ask", "off"]
 
 
+# Version of the welcome tour: a new tour (new screens worth showing) bumps it, and the tour shows again once.
+WELCOME_VERSION = "1"
+
+
+class WelcomeBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    dismissed: bool
+
+
 def check_screen_lock() -> Check:
     try:
         out = subprocess.run(["/usr/sbin/sysadminctl", "-screenLock", "status"], capture_output=True,  # nosec B603
@@ -172,6 +181,18 @@ def build_router(ctx: AppContext) -> APIRouter:
             set_setting(conn, "update_mode", body.mode)
             audit(conn, "update_mode_changed", mode=body.mode)
         return {"mode": body.mode}
+
+    @router.get("/settings/welcome")
+    def welcome() -> dict[str, Any]:
+        with ctx.db.connect() as conn:
+            dismissed = get_setting(conn, "welcome_dismissed") == WELCOME_VERSION
+        return {"show": not dismissed, "version": WELCOME_VERSION}
+
+    @router.put("/settings/welcome")
+    def set_welcome(body: WelcomeBody) -> dict[str, Any]:
+        with ctx.db.transaction() as conn:
+            set_setting(conn, "welcome_dismissed", WELCOME_VERSION if body.dismissed else "")
+        return {"show": not body.dismissed, "version": WELCOME_VERSION}
 
     @router.get("/security/report")
     def report() -> dict[str, Any]:
