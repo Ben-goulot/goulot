@@ -248,16 +248,13 @@ def test_private_only_events_stay_out_of_public_views(ctx: AppContext) -> None:
 
 
 # --- matching, trigger and personal verdict (docs/SPEC.md, section 13) -----------------------------------------
-def test_small_private_supplier_on_fire_triggers_analysis_and_personal_verdict(ctx: AppContext) -> None:
-    """0.3 % of world supply, 80 % of the user's volume, touched by a fire."""
+def test_small_private_supplier_on_fire_gives_a_personal_verdict_without_ai(ctx: AppContext) -> None:
+    """0.3 % of world supply, 80 % of the user's volume, touched by a fire found only through Ma chaîne. Since the
+    audit of November 2026 (S-02, option a) such an event is never analysed by the AI: the personal verdict comes
+    from the user's exposure, on the Mac."""
     material_id = with_my_chain(ctx, (80, 20))
     fire = add_event(ctx, material_id, entities=("CANARY-COMPANY-5K8M",), place="CANARY-CITY-9Q2X, Zhejiang",
                      severity_hint=2)
-    with ctx.db.transaction() as conn:  # what the triggered analysis says: tiny for the market, three months long
-        conn.execute("INSERT INTO analyses (id, event_id, material_id, model, prompt_version, schema_version, mode, "
-                     "state, signature, result, created_at) VALUES (?, ?, ?, 'm', 'p', 's', 'standard', 'done', 'x', "
-                     "?, ?)", (str(uuid.uuid4()), fire, material_id, json.dumps(impact(0, duration_high=90)),
-                               NOW.isoformat()))
     with ctx.db.connect() as conn:
         models = private_service.safe_models(conn, ctx.vault)
         assert fire not in {e["id"] for e in assess.due_events(conn, Allowance())}  # the market would not look
@@ -266,8 +263,8 @@ def test_small_private_supplier_on_fire_triggers_analysis_and_personal_verdict(c
         links = records.read_links(conn, ctx.vault, material_id)
     assert fire in weighs and links[fire]["sites"] == ["beta"] and set(links[fire]["how"]) == {"nom", "ville"}
     with ctx.db.connect() as conn:
-        assert fire in {e["id"] for e in assess.due_events(conn, Allowance(), weighs)}
-        assert fire in {e["id"] for e in assess.due_events(conn, Allowance(min_severity=3), weighs)}  # crisis reserve
+        assert fire not in {e["id"] for e in assess.due_events(conn, Allowance(), weighs)}  # never to the AI
+        assert fire not in {e["id"] for e in assess.due_events(conn, Allowance(min_severity=1), weighs)}
     changed = private_refresh.refresh(ctx.db, ctx.vault, NOW, models, verified=True, last_ok_cycle=None)
     (mid, p), = changed
     assert mid == material_id and p.verdict.verdict in (POTENTIAL, ANTICIPATE)

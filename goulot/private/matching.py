@@ -55,6 +55,15 @@ def event_facts(conn: sqlite3.Connection, event: sqlite3.Row) -> tuple[list[str]
         t = json.loads(raw)
         names |= {e["name"] for e in t.get("entities", []) if e.get("kind") in NAMED_KINDS}
         places.add(str(t.get("place", "")))
+    # A private event judged on the Mac has no triage (goulot/private/local_events.py): its articles' own text is
+    # searched for the names and the city of each site.
+    for title, excerpt in conn.execute(
+            "SELECT a.title, a.excerpt FROM event_articles ea JOIN articles a ON a.id = ea.article_id "
+            "WHERE ea.event_id = ? AND a.kind IN ('news', 'policy') AND a.rules_hit = '[]' AND NOT EXISTS "
+            "(SELECT 1 FROM triage t WHERE t.article_id = a.id AND t.state = 'done')", (event["id"],)):
+        text = f"{title} {excerpt or ''}"
+        names.add(text)
+        places.add(text)
     return sorted(names - {"", "unknown"}), sorted(places - {"", "unknown"})
 
 

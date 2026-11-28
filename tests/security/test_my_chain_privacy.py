@@ -90,12 +90,13 @@ def test_private_canary_never_leaves(client: TestClient, ctx: AppContext, opened
         public = [(r[0], r[1], r[2]) for r in conn.execute(
             "SELECT DISTINCT node_key, lat, lon FROM watch_rules WHERE active = 1 AND kind = 'zone'")]
     assert firms_areas and sorted(firms_areas) == sorted(a for a, _ in firms_areas_of(public) for _ in range(2))
-    # The rest of the cycle: matching, analysis of the event that weighs, verdicts, outcomes, alerts.
+    # The rest of the cycle: matching, analyses, verdicts, outcomes, alerts.
     replay = ReplayBatchBackend()
     ctx.llm_batch = lambda: replay
     cycle.process(ctx, NOW)
     prompts = json.dumps([req for batch in replay.batches.values() for req in batch], ensure_ascii=False)
-    assert world["private_event"] in prompts  # it weighs for the user: it was sent to the analysis…
+    # It weighs for the user, but was found only through Ma chaîne: never sent to the AI (audit 2026-11, S-02)…
+    assert world["private_event"] not in prompts
     readings = [params for batch in replay.batches.values() for cid, params in batch if cid.startswith("anl_")]
     assert readings and "Arrêt d'une usine" in json.dumps(readings, ensure_ascii=False)  # …the analyst reads public
     assert "Séisme sur la côte" not in json.dumps(readings, ensure_ascii=False)  # events only (lot 10)

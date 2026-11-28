@@ -69,12 +69,15 @@ def anomalous_materials(conn: sqlite3.Connection) -> set[str]:
 
 def due_events(conn: sqlite3.Connection, allowance: Allowance, weighs: set[str] | frozenset[str] = frozenset(),
                now: datetime | None = None) -> list[sqlite3.Row]:
-    """`weighs`: events that touch a site of Ma chaîne which weighs for the user (computed on the Mac): they trigger
-    the analysis even under 0.5 % of world supply, and pass the crisis reserve from severity 2 (CLAUDE.md, Budget)."""
+    """`weighs`: events that touch a site of Ma chaîne which weighs for the user (computed on the Mac): a public one
+    triggers the analysis even under 0.5 % of world supply, and passes the crisis reserve from severity 2 (CLAUDE.md,
+    Budget). A private one is never analysed."""
     out = []
     anomalies = anomalous_materials(conn)
     # An archived material gets no AI call (docs/SPEC.md, section 2).
-    for e in conn.execute("SELECT e.* FROM events e JOIN materials m ON m.id = e.material_id "
+    # Public events only: an event found only through Ma chaîne never reaches the AI (audit 2026-11, S-02). A public
+    # event that touches a site which weighs keeps its lowered threshold: it is on the typical chain anyway.
+    for e in conn.execute("SELECT e.* FROM public_events e JOIN materials m ON m.id = e.material_id "
                           "WHERE m.status = 'validated' AND e.analysis_state NOT IN ('queued') "
                           "ORDER BY e.first_seen_at"):
         if set_aside(conn, e["id"]):

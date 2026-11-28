@@ -127,7 +127,7 @@ def _find_event(conn: sqlite3.Connection, material_id: str, t: dict[str, Any], s
     upstream = set(t["matched_node_ids"]) - too_wide
     names = _names(t)
     candidates = conn.execute(
-        "SELECT * FROM events WHERE material_id = ? AND origin IN ('news', 'policy') AND last_seen_at >= ?",
+        "SELECT * FROM public_events WHERE material_id = ? AND origin IN ('news', 'policy') AND last_seen_at >= ?",
         (material_id, (seen - WINDOW).isoformat(timespec="seconds"))).fetchall()
     best, best_score = None, 0.0
     for e in candidates:
