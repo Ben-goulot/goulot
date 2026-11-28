@@ -43,6 +43,7 @@ from goulot.pipeline import analyst, assess, grouping, triage
 from goulot.pipeline.assess import Allowance
 from goulot.pipeline.visibility import serious_event
 from goulot.prices import collect as price_collect
+from goulot.private import legal as private_legal
 from goulot.private import matching, records
 from goulot.private import refresh as private_refresh
 from goulot.private import service as private_service
@@ -167,10 +168,17 @@ def process(ctx: AppContext, now: datetime) -> None:
     changed = assess.refresh_verdicts(ctx.db, ctx.vault, now, verified=fresh["verified"],
                                       last_ok_cycle=fresh["last_ok_cycle"], rules_only=allowance.rules_only)
     personal: list[tuple[str, object]] = []
+    legal_new = 0
     if private_service.usable(ctx.vault):
         personal = list(private_refresh.refresh(
             ctx.db, ctx.vault, now, models, verified=fresh["verified"], last_ok_cycle=fresh["last_ok_cycle"],
             rules_only=allowance.rules_only, break_in=assess.in_break_in(ctx.db, now)))
+        if models:
+            try:
+                with ctx.db.transaction() as conn:
+                    legal_new = private_legal.announce(conn, ctx.vault, models, now)
+            except VaultError:
+                log.warning("vault key unavailable: legal notices not announced")
     assess.resolve_outcomes(ctx.db, now, ctx.vault)
     try:
         if backend is not None:
@@ -179,7 +187,7 @@ def process(ctx: AppContext, now: datetime) -> None:
     except (BudgetExceeded, CircuitOpen, anthropic.APIError) as exc:
         log.warning("analyst batch skipped: %s", type(exc).__name__)
     digest.submit(ctx.db, now)
-    notify(ctx, now, changed, mode, personal)
+    notify(ctx, now, changed, mode, personal, legal_new)
     if fresh["verified"]:
         heartbeat(ctx)
     with ctx.db.transaction() as conn:
@@ -187,7 +195,7 @@ def process(ctx: AppContext, now: datetime) -> None:
 
 
 def notify(ctx: AppContext, now: datetime, changed: Sequence[tuple[str, object]], mode: WatchMode,
-           personal: Sequence[tuple[str, object]] = ()) -> int:
+           personal: Sequence[tuple[str, object]] = (), legal_new: int = 0) -> int:
     with ctx.db.transaction() as conn:
         last_audit = int(get_setting(conn, "alerts_last_audit_id") or 0)
         serious = serious_event(conn)
@@ -196,6 +204,7 @@ def notify(ctx: AppContext, now: datetime, changed: Sequence[tuple[str, object]]
             *service.verdict_alerts(conn, changed, now),
             *service.personal_alerts(conn, personal, now),
             *service.reminder_alerts(private_reminders(ctx, now), now),
+            *service.legal_alerts(legal_new, now),
             *service.event_alerts(conn),
             *service.budget_alerts(conn, mode, now, serious, raise_headroom(ctx.budget)),
             *service.health_alerts(conn, now),

@@ -85,6 +85,9 @@ def erase_material(db: Database, vault: Vault, material_id: str) -> int:
         row = _links_row(conn, vault, material_id)
         if row is not None:
             removed += conn.execute("DELETE FROM private_links WHERE id = ?", (row[0],)).rowcount
+        from goulot.private import legal  # decisions on its legal notices go with it
+
+        removed += legal.erase(conn, vault, material_id)
     return removed
 
 
@@ -121,4 +124,9 @@ def verify_all(db: Database, vault: Vault) -> int:
         count += int(conn.execute("SELECT COUNT(*) FROM private_links").fetchone()[0])
         for r in conn.execute("SELECT id, payload, key_version FROM private_links").fetchall():
             vault.decrypt_json(LINKS_FIELD, r["id"], r["key_version"], r["payload"])
+        from goulot.private.legal import LEGAL_FIELD
+
+        for r in conn.execute("SELECT id, payload, key_version FROM private_legal").fetchall():
+            vault.decrypt_json(LEGAL_FIELD, r["id"], r["key_version"], r["payload"])
+            count += 1
     return count

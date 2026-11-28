@@ -20,7 +20,7 @@ from goulot.ledger import personal as ledger_personal
 from goulot.pipeline import analysis
 from goulot.pipeline.verdict import LABELS, EventInput
 from goulot.prices import store as prices
-from goulot.private import coverage, records
+from goulot.private import coverage, legal, records
 from goulot.private.mychain import Model
 from goulot.private.personal import Personal, PersonalEvent, compute
 from goulot.vault.keys import Vault, VaultError
@@ -109,10 +109,11 @@ def _compute(conn: sqlite3.Connection, vault: Vault, material_id: str, model: Mo
              rules_only: bool) -> Personal:
     chain = store.load_chain(conn, material_id)
     _, targets, last_prices = prices.market(conn, material_id, None)
+    notices = legal.effects(legal.for_material(conn, vault, material_id, model, now.date()), now.date())
     return compute(personal_events(conn, vault, material_id, now, model is not None), signals, model, revision,
                    cover, commodities=set(analysis.commodities(chain["nodes"])), instruments=targets,
                    delays=delays_to_material(chain["nodes"], chain["edges"]), last_prices=last_prices,
-                   today=now.date(), verified=verified, rules_only=rules_only)
+                   today=now.date(), verified=verified, rules_only=rules_only, legal=notices)
 
 
 def _store(conn: sqlite3.Connection, vault: Vault, material_id: str, p: Personal, previous: dict[str, Any] | None,
