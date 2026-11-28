@@ -1,0 +1,170 @@
+/* Welcome film (Welcome.tsx). Colours from design/README.md; every animation stops with reduced motion. */
+.welcome {
+  width: min(720px, calc(100vw - 32px)); max-height: calc(100vh - 32px); padding: 0; overflow: auto;
+  color: var(--text); background: var(--panel); border: 1px solid var(--border); border-radius: 16px;
+  box-shadow: 0 30px 80px rgba(0, 0, 0, 0.6), 0 0 0 1px rgba(108, 178, 255, 0.06);
+}
+.welcome[open] { animation: welcome-in 0.28s cubic-bezier(0.2, 0.8, 0.2, 1); }
+.welcome::backdrop { background: rgba(5, 7, 10, 0.72); backdrop-filter: blur(3px); }
+@keyframes welcome-in { from { opacity: 0; transform: translateY(12px) scale(0.98); } }
+
+.welcome-head { display: flex; align-items: center; gap: 12px; padding: 14px 16px 10px 20px; }
+.welcome-brand { display: inline-flex; align-items: center; gap: 10px; font-weight: 600; }
+.welcome-count { margin-left: auto; color: var(--text-2); font-size: 0.85rem; white-space: nowrap; }
+
+.welcome-stage {
+  position: relative; margin: 0 20px; aspect-ratio: 16 / 8; min-height: 230px; overflow: hidden; border-radius: 12px;
+  border: 1px solid var(--border);
+  background:
+    radial-gradient(120% 90% at 50% 0%, rgba(108, 178, 255, 0.10), transparent 60%),
+    linear-gradient(rgba(255, 255, 255, 0.025) 1px, transparent 1px) 0 0 / 100% 28px,
+    #0d1118;
+}
+
+/* Progress: one segment per scene, the current one fills over SCENE_SECONDS (tour.ts). */
+.welcome-progress { display: flex; gap: 6px; margin: 12px 20px 0; }
+.welcome-progress .seg { flex: 1; min-height: 24px; padding: 0; border: 0; background: transparent; display: flex; align-items: center; }
+.welcome-progress .seg:hover { border: 0; }
+.welcome-progress .seg:hover .seg-track { background: #3a4656; }
+.seg-track { position: relative; display: block; width: 100%; height: 4px; overflow: hidden; border-radius: 4px; background: #263040; }
+.seg.done .seg-track { background: var(--accent); }
+.seg-fill { position: absolute; inset: 0; background: var(--accent); transform-origin: left; animation: seg-fill 5s linear forwards; }
+@keyframes seg-fill { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+
+.welcome-caption { padding: 10px 20px 0; min-height: 104px; }
+.welcome-caption h2 { margin: 6px 0 6px; font-size: 1.3rem; letter-spacing: -0.01em; }
+.welcome-caption p { margin: 0; max-width: 60ch; color: var(--text-2); line-height: 1.55; }
+
+.welcome-controls { display: flex; align-items: center; gap: 6px; padding: 10px 16px 0 16px; flex-wrap: wrap; }
+.welcome-tip { margin-left: auto; padding-right: 4px; }
+kbd { display: inline-block; min-width: 1.6em; padding: 0 5px; border: 1px solid var(--neutral-border); border-bottom-width: 2px; border-radius: 5px;
+  font: 500 0.8rem "IBM Plex Mono", ui-monospace, monospace; text-align: center; color: var(--text); background: var(--row); }
+
+.welcome-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  margin-top: 14px; padding: 14px 20px 18px; border-top: 1px solid var(--border); }
+.welcome-foot .choice { align-items: center; color: var(--text-2); }
+.welcome-foot .primary { min-width: 140px; }
+
+/* Pause: everything in the film stops where it is, progress bar included. */
+.welcome.paused .welcome-stage *, .welcome.paused .seg-fill { animation-play-state: paused !important; }
+
+/* --- Scene toolkit: entrance animations and delays (classes only, no inline style) --- */
+.sc { position: absolute; inset: 0; padding: 22px 26px; display: grid; grid-template-columns: minmax(0, 1fr); align-content: center; gap: 12px; font-size: 0.92rem; }
+.sc .pop { animation: sc-pop 0.45s cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+.sc .slide { animation: sc-slide 0.45s cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+.sc .grow { animation: sc-grow 0.5s ease-out both; }
+.sc .drop { animation: sc-drop 0.5s cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+.sc .d0 { animation-delay: 0.1s; } .sc .d1 { animation-delay: 0.5s; } .sc .d2 { animation-delay: 1s; }
+.sc .d3 { animation-delay: 1.6s; } .sc .d4 { animation-delay: 2.2s; } .sc .d5 { animation-delay: 2.8s; }
+@keyframes sc-pop { from { opacity: 0; transform: translateY(8px) scale(0.96); } }
+@keyframes sc-slide { from { opacity: 0; transform: translateX(-14px); } }
+@keyframes sc-grow { from { transform: scaleX(0); } }
+@keyframes sc-drop { from { opacity: 0; transform: translateY(-24px); } }
+
+.mock-label { color: var(--text-2); font-size: 0.75rem; letter-spacing: 0.08em; text-transform: uppercase; }
+.mock-input { display: flex; align-items: center; height: 46px; padding: 0 14px; border: 1px solid var(--accent); border-radius: 10px;
+  background: var(--row); box-shadow: 0 0 0 4px rgba(108, 178, 255, 0.12); max-width: 420px; }
+.typed { display: inline-block; overflow: hidden; white-space: nowrap; width: 8ch; animation: sc-type 0.9s steps(8) 0.2s both; }
+@keyframes sc-type { from { width: 0; } }
+.caret { width: 2px; height: 20px; margin-left: 2px; background: var(--accent); animation: sc-blink 1s steps(1) infinite; }
+@keyframes sc-blink { 50% { opacity: 0; } }
+.mock-card { max-width: 420px; padding: 10px 14px; border: 1px solid var(--border); border-radius: 10px; background: var(--row); display: grid; gap: 4px; }
+.mock-row { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; }
+.mock-quote { max-width: 420px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px 14px; border-radius: 10px;
+  border: 1px dashed var(--neutral-border); color: var(--text-2); }
+.mock-quote strong { color: var(--text); margin-left: auto; }
+.mock-btn { padding: 6px 12px; border-radius: 8px; background: var(--accent); color: #0b1220; font-weight: 600; font-size: 0.85rem; }
+
+/* Chain: four columns, the links grow from left to right. */
+.sc-chain { grid-template-columns: repeat(4, 1fr); align-items: center; gap: 18px; }
+.chain-col { position: relative; display: grid; gap: 10px; align-content: center; }
+.chain-head { color: var(--text-2); font-size: 0.68rem; letter-spacing: 0.08em; text-transform: uppercase; }
+.chain-node { display: grid; gap: 2px; padding: 8px 10px; border: 1px solid #2e3846; border-radius: 8px; background: var(--row); font-size: 0.82rem; font-weight: 600; }
+.chain-node .conf { color: var(--text-2); font-weight: 400; font-size: 0.72rem; }
+.chain-link { position: absolute; right: -18px; top: 55%; width: 18px; height: 2px; background: #8a95a5; transform-origin: left; }
+
+/* Watch: a radar sweeps the sites, one lights up; the news slide in, one is set aside. */
+.sc-watch { grid-template-columns: 200px 1fr; align-items: center; gap: 26px; }
+.radar { position: relative; width: 190px; aspect-ratio: 1; border-radius: 50%; border: 1px solid #2e3846;
+  background: radial-gradient(circle, rgba(108, 178, 255, 0.08) 0 30%, transparent 31% 60%, rgba(108, 178, 255, 0.05) 61%); overflow: hidden; }
+.sweep { position: absolute; inset: 0; border-radius: 50%; background: conic-gradient(from 0deg, rgba(108, 178, 255, 0.35), transparent 22%);
+  animation: sc-spin 2.4s linear infinite; }
+@keyframes sc-spin { to { transform: rotate(360deg); } }
+.site { position: absolute; width: 12px; height: 12px; border-radius: 3px; background: var(--accent); border: 1.5px solid #0b0e13; }
+.site.s1 { left: 30%; top: 28%; } .site.s2 { left: 64%; top: 34%; } .site.s4 { left: 38%; top: 70%; }
+.site.s3 { left: 62%; top: 62%; }
+.site.hit { width: 22px; height: 22px; margin: -5px; display: grid; place-items: center; border-radius: 50%; color: #14171c; font-weight: 700; font-size: 0.8rem;
+  background: #d55e00; animation: sc-alert 0.5s 1.6s both, sc-pulse 1.6s 2.1s ease-out infinite; }
+@keyframes sc-alert { from { transform: scale(0); } }
+@keyframes sc-pulse { 0% { box-shadow: 0 0 0 0 rgba(213, 94, 0, 0.55); } 100% { box-shadow: 0 0 0 14px rgba(213, 94, 0, 0); } }
+.feed { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.feed li { padding: 8px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--row); font-size: 0.85rem; }
+.tag { display: inline-block; margin-right: 6px; padding: 1px 8px; border-radius: 999px; font-size: 0.72rem; border: 1px solid var(--amber); color: var(--amber); }
+.tag.dim { border-color: var(--neutral-border); color: var(--text-2); }
+
+/* Verdict: the three verdicts take turns, from calm to action. */
+.sc-verdict { justify-items: center; gap: 18px; }
+.verdict-stack { position: relative; width: min(420px, 100%); height: 74px; }
+.vcard { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: 12px; border-radius: 12px; font-size: 1.25rem; font-weight: 600;
+  opacity: 0; animation: sc-verdict 4.8s both; }
+.vcard.v-ras { color: var(--neutral); border: 1px solid var(--neutral-border); background: var(--row); animation-name: sc-verdict-first; }
+.vcard.v-pot { color: var(--amber); border: 1.5px solid var(--amber); background: rgba(245, 184, 65, 0.08); animation-delay: 1.4s; }
+.vcard.v-ant { color: #14171c; background: #ff8a4c; animation-name: sc-verdict-last; animation-delay: 2.8s; }
+.vdot { width: 10px; height: 10px; border-radius: 50%; background: currentColor; }
+.v-pot .vdot { border-radius: 2px; transform: rotate(45deg); }
+.v-ant .vdot { width: 0; height: 0; border-radius: 0; background: none; border-left: 7px solid transparent; border-right: 7px solid transparent; border-bottom: 12px solid #14171c; }
+@keyframes sc-verdict-first { 0%, 26% { opacity: 1; transform: none; } 32%, 100% { opacity: 0; transform: translateY(-10px); } }
+@keyframes sc-verdict { 0% { opacity: 0; transform: translateY(10px); } 6%, 26% { opacity: 1; transform: none; } 32%, 100% { opacity: 0; transform: translateY(-10px); } }
+@keyframes sc-verdict-last { 0% { opacity: 0; transform: translateY(10px) scale(0.96); } 8%, 100% { opacity: 1; transform: none; } }
+.verdict-meta { display: grid; justify-items: center; gap: 4px; }
+.pressure-up { color: var(--amber); font-weight: 500; }
+
+/* Vault: Ma chaîne stays inside the Mac; the AI is outside, the way is barred. */
+.sc-vault { grid-template-columns: 1.3fr 1fr; align-items: center; gap: 22px; }
+.mac-zone { position: relative; display: flex; align-items: center; gap: 18px; padding: 26px 20px 20px; border: 1.5px dashed var(--accent); border-radius: 14px;
+  background: rgba(108, 178, 255, 0.05); }
+.zone-label { position: absolute; top: -10px; left: 14px; padding: 0 6px; background: #0d1118; color: var(--accent); font-size: 0.75rem; font-weight: 600; }
+.vault-box { display: grid; justify-items: center; gap: 4px; padding: 12px 16px; border: 1px solid var(--border); border-radius: 10px; background: var(--row); color: var(--text); }
+.vault-box .icon { color: var(--accent); animation: sc-pop 0.4s 0.3s both; }
+.touch { display: grid; justify-items: center; gap: 4px; color: var(--accent); }
+.touch .icon { padding: 8px; box-sizing: content-box; border-radius: 50%; border: 1px solid var(--accent); animation: sc-ping 1.6s 1.2s ease-out infinite; }
+@keyframes sc-ping { 0% { box-shadow: 0 0 0 0 rgba(108, 178, 255, 0.5); } 100% { box-shadow: 0 0 0 12px rgba(108, 178, 255, 0); } }
+.ai-zone { display: grid; justify-items: center; gap: 8px; text-align: center; }
+.ai-cloud { display: grid; place-items: center; width: 74px; height: 52px; border-radius: 26px; border: 1px solid var(--neutral-border); color: var(--neutral); font-weight: 600; }
+.blocked-arrow { display: grid; place-items: center; width: 30px; height: 30px; border-radius: 50%; border: 1.5px solid #ff7b7b; color: #ff7b7b; font-weight: 700; }
+
+/* Trust: an alert drops in; the price line draws, the advice was right. */
+.sc-trust { justify-items: center; gap: 14px; }
+.notif { display: flex; gap: 10px; align-items: center; width: min(360px, 100%); padding: 10px 14px; border-radius: 14px; background: #1f2733;
+  border: 1px solid #2e3846; box-shadow: 0 10px 30px rgba(0, 0, 0, 0.4); }
+.notif .icon { color: var(--amber); flex: none; }
+.trust-chart { width: min(420px, 100%); height: auto; }
+.trust-chart .price { fill: none; stroke: var(--text); stroke-width: 2; stroke-dasharray: 420; stroke-dashoffset: 0; animation: sc-draw 2.2s 0.4s ease-out both; }
+@keyframes sc-draw { from { stroke-dashoffset: 420; } }
+.trust-chart .fan { fill: rgba(245, 184, 65, 0.22); animation: sc-fade 0.6s both; }
+.trust-chart .diamond { fill: var(--amber); stroke: #0b0e13; animation: sc-fade 0.4s both; }
+.trust-chart .hit { fill: none; stroke: #3ccb91; stroke-width: 2.5; animation: sc-fade 0.4s both; }
+.trust-chart .hit-label { fill: #3ccb91; font: 600 12px "IBM Plex Sans", sans-serif; animation: sc-fade 0.4s both; }
+@keyframes sc-fade { from { opacity: 0; } }
+
+@media (max-width: 640px) {
+  .welcome-stage { aspect-ratio: auto; min-height: 300px; }
+  .sc-chain { grid-template-columns: repeat(2, 1fr); }
+  .chain-link { display: none; }
+  .sc-watch, .sc-vault { grid-template-columns: 1fr; justify-items: center; }
+  .radar { width: 120px; }
+  .feed li:nth-child(n + 3) { display: none; }
+  .welcome-tip { display: none; }
+  .welcome-head { padding-left: 16px; }
+  .welcome-brand { font-size: 0.95rem; }
+  .sc { padding: 16px; }
+  .mock-quote > span:first-child { flex: 1 1 100%; }
+}
+
+/* Reduced motion: each scene shows its final picture; the film advances only with the buttons. */
+@media (prefers-reduced-motion: reduce) {
+  .welcome[open], .welcome-stage *, .seg-fill { animation: none !important; }
+  .vcard.v-ras, .vcard.v-pot { opacity: 0; }
+  .vcard.v-ant { opacity: 1; }
+  .seg.current .seg-fill { transform: none; }
+}
