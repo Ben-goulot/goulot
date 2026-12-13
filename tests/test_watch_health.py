@@ -3,15 +3,22 @@
 from __future__ import annotations
 
 import sqlite3
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 
+from goulot.alerts import weekly_health
 from goulot.api.context import AppContext
 from goulot.collect import health
 from goulot.collect.base import load_sources
+from goulot.llm.budget import watch_mode
+from goulot.pipeline import cycle
 
 AT = datetime(2026, 12, 21, 10, tzinfo=UTC)  # Monday 21 December, 11:00 in Paris
+MONDAY_EARLY = datetime(2026, 12, 21, 5, tzinfo=UTC)  # 06:00 in Paris
+SUNDAY = datetime(2026, 12, 20, 20, tzinfo=UTC)  # Sunday evening, in Paris and in UTC
+SPEND = {"watch": (1.4, 6.5), "reconstruction": (0.0, 8.5)}
+WEEK_51 = "health-2026-W51"  # the week of 14 to 20 December
 RUN = "INSERT INTO collect_runs (cycle_id, source, family, started_at, ok, error) VALUES ('c', ?, ?, ?, ?, ?)"
 CYCLE = "INSERT INTO cycles (id, started_at, ok) VALUES (?, ?, ?)"
 
@@ -61,3 +68,57 @@ def test_cycle_rate_counts_the_passes_of_the_window(ctx: AppContext) -> None:
             conn.execute(CYCLE, (f"c{i}", (AT - timedelta(days=2, hours=3 * i)).isoformat(), ok))
         conn.execute(CYCLE, ("old", (AT - timedelta(days=9)).isoformat(), 0))
         assert health.cycle_rate(conn, AT - timedelta(days=7), AT) == (3, 4)
+
+
+# --- the Monday point ------------------------------------------------------------------------------------------
+def test_period_label() -> None:
+    assert weekly_health.period_label(date(2026, 12, 14)) == "du 14 au 20 décembre"
+    assert weekly_health.period_label(date(2026, 12, 28)) == "du 28 décembre au 3 janvier"
+    assert weekly_health.period_label(date(2027, 2, 1)) == "du 1er au 7 février"
+
+
+def test_weekly_point_wording(ctx: AppContext, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(health, "enabled", lambda sid: True)
+    with ctx.db.transaction() as conn:
+        start = datetime(2026, 12, 14, 9, tzinfo=UTC)
+        for i in range(58):  # the week of 14 to 20 December: 58 passes, the first two failed
+            conn.execute(CYCLE, (f"c{i}", (start + timedelta(hours=2.5 * i)).isoformat(), int(i >= 2)))
+        conn.execute(CYCLE, ("before", (start - timedelta(days=2)).isoformat(), 0))  # the week before
+        run(conn, "gdacs", 2, True)
+        run(conn, "media_handelsblatt", 9 * 24, True)
+        for hours in (8 * 24, 5 * 24, 2 * 24, 1):
+            run(conn, "media_handelsblatt", hours, False, "HTTPStatusError")
+        run(conn, "opendart", 1, False, "SourceError: missing key")
+        alert = weekly_health.compose(conn, AT, SPEND)
+    names = load_sources()
+    assert alert is not None and alert.kind == "health_week" and alert.material_id is None
+    assert alert.dedupe_key == WEEK_51
+    assert alert.text.splitlines() == [
+        "Goulot · santé de la veille, semaine du 14 au 20 décembre",
+        "Veille réussie à 96 % des passages où le Mac était allumé (56 sur 58).",
+        "Sources : 1 sur 3 répond ; aucune ne répond pour : presse, registres officiels.",
+        f"À réparer : {names['media_handelsblatt']['name']} (ne répond plus depuis 9 jours) ; "
+        f"{names['opendart']['name']} (clé à enregistrer).",
+        "Dépense IA du mois : veille 1,40 $ sur 6,50 $ ; reconstructions 0,00 $ sur 8,50 $.",
+        "Détail dans Réglages, « Santé de la veille ».",
+    ]
+
+
+def test_weekly_point_on_an_empty_week(ctx: AppContext) -> None:
+    with ctx.db.connect() as conn:
+        assert weekly_health.compose(conn, SUNDAY, SPEND) is None
+        assert weekly_health.compose(conn, MONDAY_EARLY, SPEND) is None
+        alert = weekly_health.compose(conn, AT, SPEND)
+        later = weekly_health.compose(conn, AT + timedelta(days=2), SPEND)
+    assert alert is not None and later is not None and later.dedupe_key == alert.dedupe_key
+    assert "Le Mac n'a lancé aucun passage de veille cette semaine." in alert.text
+    assert "Sources : aucune n'a tourné ces 30 derniers jours." in alert.text
+    assert "À réparer : rien." in alert.text
+
+
+def test_notify_sends_the_weekly_point_once(ctx: AppContext) -> None:
+    cycle.notify(ctx, AT, [], watch_mode(ctx.budget))
+    cycle.notify(ctx, AT + timedelta(hours=3), [], watch_mode(ctx.budget))
+    with ctx.db.connect() as conn:
+        rows = conn.execute("SELECT text FROM alerts WHERE kind = 'health_week'").fetchall()
+    assert len(rows) == 1 and rows[0][0].startswith("Goulot · santé de la veille, semaine du 14 au 20 décembre")

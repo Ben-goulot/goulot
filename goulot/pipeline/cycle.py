@@ -22,7 +22,7 @@ from urllib.parse import urlsplit
 
 import anthropic
 
-from goulot.alerts import digest, service
+from goulot.alerts import digest, service, weekly_health
 from goulot.alerts.channels import send_email, send_telegram
 from goulot.api.context import AppContext, MissingAPIKey
 from goulot.collect.runner import DISRUPTION_TERMS, CycleResult, freshness, run_cycle
@@ -197,6 +197,7 @@ def process(ctx: AppContext, now: datetime) -> None:
 
 def notify(ctx: AppContext, now: datetime, changed: Sequence[tuple[str, object]], mode: WatchMode,
            personal: Sequence[tuple[str, object]] = (), legal_new: int = 0) -> int:
+    spend = {b: (ctx.budget.spent(b), ctx.budget.cap(b)) for b in ("watch", "reconstruction")}
     with ctx.db.transaction() as conn:
         last_audit = int(get_setting(conn, "alerts_last_audit_id") or 0)
         serious = serious_event(conn)
@@ -210,6 +211,9 @@ def notify(ctx: AppContext, now: datetime, changed: Sequence[tuple[str, object]]
             *service.budget_alerts(conn, mode, now, serious, raise_headroom(ctx.budget)),
             *service.health_alerts(conn, now),
         ]
+        weekly = weekly_health.compose(conn, now, spend)  # the Monday health point, once a week
+        if weekly is not None:
+            alerts.append(weekly)
         top = conn.execute("SELECT COALESCE(MAX(id), 0) FROM audit_log").fetchone()[0]
         set_setting(conn, "alerts_last_audit_id", str(top))
     composed = digest.compose(ctx.db, now)
