@@ -23,6 +23,10 @@ EXAMPLE: dict[str, Any] = json.loads(
     (REPO_ROOT / "schemas" / "examples" / "digest_v1.example.json").read_text(encoding="utf-8"))
 EXAMPLE_READING: dict[str, Any] = json.loads(
     (REPO_ROOT / "schemas" / "examples" / "analyst_v1.example.json").read_text(encoding="utf-8"))
+UNVERIFIED_TEXT = ("Goulot : la veille ne voit plus rien depuis plus de 12 heures, alors que le Mac est allumé. "
+                   "Tant que cela dure, « Rien à signaler » devient « Non vérifié ». "
+                   "Le détail est dans Réglages, « Santé de la veille ».")
+CYCLE = "INSERT INTO cycles (id, started_at, ok) VALUES (?, ?, ?)"
 
 
 def message(result: dict[str, Any]) -> dict[str, Any]:
@@ -75,31 +79,82 @@ def test_dispatch_dedupes_groups_and_respects_discreet_mode(ctx: AppContext) -> 
     assert row["sent_at"] is None and row["error"] == "OSError"  # kept in the app, the watch goes on
 
 
-def test_health_and_security_alerts(ctx: AppContext) -> None:
+def test_only_one_health_alert_remains(ctx: AppContext) -> None:
     with ctx.db.transaction() as conn:
-        old = (NOW - timedelta(hours=30)).isoformat()
-        recent = (NOW - timedelta(hours=1)).isoformat()
-        run = "INSERT INTO collect_runs (cycle_id, source, family, started_at, ok) VALUES ('c', ?, 'hazard', ?, ?)"
-        # gdacs failed every time it was tried for 26 hours: silent.
-        conn.execute(run, ("gdacs", (NOW - timedelta(hours=40)).isoformat(), 1))
-        for hours in (26, 13, 1):
-            conn.execute(run, ("gdacs", (NOW - timedelta(hours=hours)).isoformat(), 0))
-        # The Mac was off for 30 hours and the first attempt on waking failed: not a silent source.
-        conn.execute(run, ("usgs_earthquakes", old, 1))
-        conn.execute(run, ("usgs_earthquakes", recent, 0))
-        # Failing for long, but tried only twice (Mac mostly off): not yet.
-        conn.execute(run, ("noaa_nhc", (NOW - timedelta(hours=50)).isoformat(), 0))
-        conn.execute(run, ("noaa_nhc", recent, 0))
-        conn.execute("INSERT INTO cycles (id, started_at, ok) VALUES ('c1', ?, 1)", (old,))
-        conn.execute("INSERT INTO cycles (id, started_at, ok) VALUES ('c2', ?, 0)", (recent,))
+        run = ("INSERT INTO collect_runs (cycle_id, source, family, started_at, ok, error) "
+               "VALUES ('c', ?, 'hazard', ?, 0, ?)")
+        for hours in (40, 26, 13, 1):
+            conn.execute(run, ("gdacs", (NOW - timedelta(hours=hours)).isoformat(), "ConnectError"))
+            conn.execute(run, ("nasa_firms", (NOW - timedelta(hours=hours)).isoformat(), "SourceError: missing key"))
+        conn.execute(CYCLE, ("ok", (NOW - timedelta(hours=16)).isoformat(), 1))
+        for hours in (15, 12, 9, 6, 3):
+            conn.execute(CYCLE, (f"f{hours}", (NOW - timedelta(hours=hours)).isoformat(), 0))
         alerts = service.health_alerts(conn, NOW)
         audit(conn, "unlock_blocked")
         audit(conn, "session_opened")
         security = service.security_alerts(conn, 0)
-    assert {a.kind for a in alerts} == {"silent_source", "unverified"}
-    silent = [a.text for a in alerts if a.kind == "silent_source"]
-    assert len(silent) == 1 and "gdacs" in silent[0]
+    (alert,) = alerts
+    assert alert.kind == "unverified" and alert.text == UNVERIFIED_TEXT
     assert len(security) == 1 and security[0].urgent and "bloquée" in security[0].text
+
+
+def test_unverified_waits_for_twelve_hours_of_mac_switched_on(ctx: AppContext) -> None:
+    with ctx.db.transaction() as conn:
+        conn.execute(CYCLE, ("ok", (NOW - timedelta(hours=14)).isoformat(), 1))
+        conn.execute(CYCLE, ("wake", (NOW - timedelta(hours=1)).isoformat(), 0))  # first pass after the night
+        assert service.health_alerts(conn, NOW) == []
+        for hours in (4, 7, 10, 13):
+            conn.execute(CYCLE, (f"f{hours}", (NOW - timedelta(hours=hours)).isoformat(), 0))
+        (first,) = service.health_alerts(conn, NOW)
+        (again,) = service.health_alerts(conn, NOW + timedelta(days=1))
+        conn.execute(CYCLE, ("back", (NOW + timedelta(days=1, hours=1)).isoformat(), 1))
+        for i in range(5):
+            conn.execute(CYCLE, (f"g{i}", (NOW + timedelta(days=1, hours=4 + 3 * i)).isoformat(), 0))
+        (other,) = service.health_alerts(conn, NOW + timedelta(days=2))
+    assert again.dedupe_key == first.dedupe_key  # once per outage
+    assert other.dedupe_key != first.dedupe_key  # a new outage is said again
+
+
+def test_unverified_when_the_watch_never_succeeded(ctx: AppContext) -> None:
+    with ctx.db.transaction() as conn:
+        for minutes in (50, 40, 30, 20, 10):  # five passes in a row just after the setup, none succeeded
+            conn.execute(CYCLE, (f"m{minutes}", (NOW - timedelta(minutes=minutes)).isoformat(), 0))
+        assert service.health_alerts(conn, NOW) == []  # not 12 hours yet
+        (alert,) = service.health_alerts(conn, NOW + timedelta(hours=13))
+    assert alert.dedupe_key == "unverified-never"
+
+
+def test_unverified_is_said_once_for_every_material(ctx: AppContext) -> None:
+    prepared(ctx)
+    from goulot.pipeline.verdict import Verdict
+
+    with ctx.db.transaction() as conn:
+        mid = conn.execute("SELECT material_id FROM verdicts WHERE current = 1").fetchone()[0]
+        assert service.verdict_alerts(conn, [(mid, Verdict(verdict="unverified", pressure=0))], NOW) == []
+        conn.execute("INSERT INTO verdicts (id, material_id, scope, verdict, pressure, explanation, created_at, "
+                     "current) VALUES ('was-unverified', ?, 'market', 'unverified', 0, '', ?, 0)",
+                     (mid, (NOW - timedelta(hours=3)).isoformat()))  # the previous verdict was « Non vérifié »
+        assert service.verdict_alerts(conn, [(mid, Verdict(verdict="ras", pressure=0))], NOW) == []
+        back = Verdict(verdict="pot", pressure=1, x_weeks=6.1, x_low=5.0, x_high=7.0, window_weeks=2.1,
+                       window_assumed=True)
+        (alert,) = service.verdict_alerts(conn, [(mid, back)], NOW)
+    assert "Problème potentiel à 6 semaines" in alert.text
+
+
+def test_personal_calm_after_unverified_is_not_announced(ctx: AppContext) -> None:
+    from types import SimpleNamespace
+
+    from tests.test_collect import validated_chain
+
+    material_id = validated_chain(ctx)
+    calm = SimpleNamespace(verdict=SimpleNamespace(verdict="ras", window_weeks=None))
+    row = ("INSERT INTO verdicts (id, material_id, scope, verdict, pressure, explanation, created_at, current) "
+           "VALUES (?, ?, 'personal', ?, 0, '', ?, 0)")
+    with ctx.db.transaction() as conn:
+        conn.execute(row, ("p1", material_id, "pot", (NOW - timedelta(days=2)).isoformat()))
+        assert len(service.personal_alerts(conn, [(material_id, calm)], NOW)) == 1  # a real calm-down is news
+        conn.execute(row, ("p2", material_id, "unverified", (NOW - timedelta(hours=1)).isoformat()))
+        assert service.personal_alerts(conn, [(material_id, calm)], NOW) == []  # the watch is back: not news
 
 
 # --- weekly digest ----------------------------------------------------------------------------------------
@@ -160,15 +215,3 @@ def test_digest_batch_sent_before_lot_10_is_still_collected(ctx: AppContext) -> 
     assert digest.collect(ctx.db, ctx.budget, backend) == 1
     with ctx.db.connect() as conn:
         assert conn.execute("SELECT COUNT(*) FROM llm_calls WHERE purpose = 'digest'").fetchone()[0] == 1
-
-
-def test_source_without_key_is_said_once_not_every_day(ctx: AppContext) -> None:
-    with ctx.db.transaction() as conn:
-        for hours in (50, 26, 1):
-            conn.execute("INSERT INTO collect_runs (cycle_id, source, family, started_at, ok, error) VALUES ('c', "
-                         "'nasa_firms', 'hazard', ?, 0, 'SourceError: missing key')",
-                         ((NOW - timedelta(hours=hours)).isoformat(),))
-        alerts = [a for a in service.health_alerts(conn, NOW) if "nasa_firms" in a.text]
-        later = [a for a in service.health_alerts(conn, NOW + timedelta(days=1)) if "nasa_firms" in a.text]
-    assert [a.kind for a in alerts] == ["missing_key"] and "setup" in alerts[0].text
-    assert later[0].dedupe_key == alerts[0].dedupe_key  # the same key: dispatched once, never again

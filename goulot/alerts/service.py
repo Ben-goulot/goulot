@@ -1,8 +1,11 @@
 """Alerts (docs/SPEC.md, section 9): what triggers them, how they are worded, grouped and sent.
 
 Triggers: a verdict change; a new confirmed event of severity hint ≥ 3; AI spending at 80 % and 100 % of the watch
-cap (with the offer to raise it when a severity-3 event is under way); a source failing for 24 hours; a watch not
-verified for 12 hours; a security event. At most one alert per material and per hour, except « Anticiper stock ».
+cap (with the offer to raise it when a severity-3 event is under way); a security event; and one health alert, when
+no pass succeeded for 12 hours and at least 5 passes failed in a row (about 12 hours of Mac switched on), once per
+outage and for every material, instead of announcing each one's « Non vérifié » and its return to « Rien à
+signaler ». No alert per source: their state is in the Monday point (weekly_health.py) and the « Santé de la veille »
+panel. At most one alert per material and per hour, except « Anticiper stock ».
 During the break-in, verdict alerts end with « (rodage) ». « Alertes discrètes »: no material name at all.
 Texts are written by the code; titles that come from articles are clipped and neutralized; no link, no private data.
 """
@@ -16,8 +19,6 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from goulot.alerts.defang import defang
-from goulot.collect.health import is_silent
-from goulot.collect.runner import MISSING_KEY
 from goulot.db.connection import Database, get_setting
 from goulot.llm.budget import CRISIS, ECONOMY, RULES_ONLY, WatchMode
 
@@ -25,6 +26,10 @@ log = logging.getLogger("goulot.alerts")
 
 THROTTLE = timedelta(hours=1)
 UNVERIFIED_LIMIT = timedelta(hours=12)
+UNVERIFIED_CYCLES = 5  # failed passes in a row: about 12 hours of Mac switched on, at one pass every 3 hours
+UNVERIFIED_TEXT = ("Goulot : la veille ne voit plus rien depuis plus de 12 heures, alors que le Mac est allumé. "
+                   "Tant que cela dure, « Rien à signaler » devient « Non vérifié ». "
+                   "Le détail est dans Réglages, « Santé de la veille ».")
 TITLE_CHARS = 120
 SECURITY_KINDS = {
     "unlock_blocked": "Ouverture du coffre bloquée après des échecs répétés.",
@@ -63,6 +68,8 @@ def verdict_alerts(conn: sqlite3.Connection, changed: Sequence[tuple[str, object
             "ORDER BY created_at DESC LIMIT 1", (material_id,)).fetchone()
         if previous is None and verdict == "ras":
             continue  # a first « Rien à signaler » is not news
+        if verdict == "unverified" or (verdict == "ras" and previous[0] == "unverified"):
+            continue  # the whole watch was down or is back: said once, for every material, by health_alerts
         row = conn.execute("SELECT break_in FROM verdicts WHERE material_id = ? AND scope = 'market' "
                            "AND current = 1", (material_id,)).fetchone()
         text = f"Goulot · {_name(conn, material_id)} : {getattr(v, 'label', verdict)}."
@@ -70,8 +77,6 @@ def verdict_alerts(conn: sqlite3.Connection, changed: Sequence[tuple[str, object
         if verdict in ("ant", "pot") and window is not None:
             text += f" Fenêtre d'action : {max(window, 0):.0f} semaine{'s' if window >= 2 else ''}"
             text += " (délai fournisseur supposé)." if getattr(v, "window_assumed", True) else "."
-        if verdict == "unverified":
-            text = f"Goulot · {_name(conn, material_id)} : veille non vérifiée depuis plus de 12 heures."
         text += " Détail dans l'app."
         if row and row[0]:
             text += " (rodage)"
@@ -92,7 +97,9 @@ def personal_alerts(conn: sqlite3.Connection, changed: Sequence[tuple[str, objec
             "SELECT verdict FROM verdicts WHERE material_id = ? AND scope = 'personal' AND current = 0 "
             "ORDER BY created_at DESC LIMIT 1", (material_id,)).fetchone()
         if (previous is None and verdict == "ras") or verdict == "unverified":
-            continue  # a first calm is not news; « non vérifié » is already sent for the market verdict
+            continue  # a first calm is not news; « non vérifié » is said once, for every material, by health_alerts
+        if verdict == "ras" and previous[0] == "unverified":
+            continue  # nor is the return of the watch
         label = {"ant": "Anticiper stock", "pot": "Problème potentiel", "ras": "Rien à signaler"}[verdict]
         head = f"Goulot · {_name(conn, material_id)} : {label} (pour ton approvisionnement)."
         window = getattr(v, "window_weeks", None)
@@ -162,28 +169,19 @@ def budget_alerts(conn: sqlite3.Connection, mode: WatchMode, at: datetime, serio
 
 
 def health_alerts(conn: sqlite3.Connection, at: datetime) -> list[Alert]:
-    out = []
-    day = at.strftime("%Y-%m-%d")
-    for r in conn.execute("SELECT source, MAX(CASE WHEN ok = 1 THEN started_at END) AS last_ok, MAX(started_at) "
-                          "AS last_run FROM collect_runs GROUP BY source").fetchall():
-        silent = is_silent(conn, r["source"], r["last_ok"], at)
-        awake = bool(r["last_run"]) and at - datetime.fromisoformat(r["last_run"]) < timedelta(hours=6)
-        last = conn.execute("SELECT error FROM collect_runs WHERE source = ? ORDER BY id DESC LIMIT 1",
-                            (r["source"],)).fetchone()
-        if last is not None and last[0].endswith(MISSING_KEY):
-            # Not a silent source: one that was never given its key. Said once, not every day.
-            out.append(Alert("missing_key", f"missing-key-{r['source']}", f"Goulot : la source {r['source']} "
-                             "attend sa clé (« ./bin/goulot setup ») ; elle reste inactive en attendant."))
-            continue
-        if silent and awake:
-            out.append(Alert("silent_source", f"silent-{r['source']}-{day}",
-                             f"Goulot : la source {r['source']} échoue à chaque essai depuis plus de 24 heures."))
-    last_ok = conn.execute("SELECT MAX(started_at) FROM cycles WHERE ok = 1").fetchone()[0]
-    last_run = conn.execute("SELECT MAX(started_at) FROM cycles").fetchone()[0]
-    if last_run and (last_ok is None or at - datetime.fromisoformat(last_ok) > UNVERIFIED_LIMIT):
-        out.append(Alert("unverified", f"unverified-{day}", "Goulot : veille non vérifiée depuis plus de 12 heures "
-                         "alors que le Mac est allumé. « Rien à signaler » devient « Non vérifié »."))
-    return out
+    """The only immediate health alert: the whole watch sees nothing while the Mac is switched on. No pass succeeded
+    for more than 12 hours (since the first pass, if none ever did), and at least UNVERIFIED_CYCLES passes failed
+    since the last success: a Mac asleep all night, whose first pass on waking fails, says nothing. The key is the
+    last success, so each outage is said once."""
+    last_ok, first = conn.execute("SELECT MAX(CASE WHEN ok = 1 THEN started_at END), MIN(started_at) "
+                                  "FROM cycles").fetchone()
+    since = last_ok or first
+    if since is None or at - datetime.fromisoformat(since) <= UNVERIFIED_LIMIT:
+        return []
+    failed = conn.execute("SELECT COUNT(*) FROM cycles WHERE ok = 0 AND started_at > ?", (last_ok or "",)).fetchone()[0]
+    if failed < UNVERIFIED_CYCLES:
+        return []
+    return [Alert("unverified", f"unverified-{last_ok or 'never'}", UNVERIFIED_TEXT)]
 
 
 def security_alerts(conn: sqlite3.Connection, since_id: int) -> list[Alert]:
