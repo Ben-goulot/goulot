@@ -10,6 +10,7 @@
 sources:
   # --- Identification et référentiel ---
   - id: pubchem
+    name: "PubChem, identification des produits"
     enabled: true
     family: reference
     url: https://pubchem.ncbi.nlm.nih.gov/rest/pug/
@@ -17,12 +18,14 @@ sources:
     use: CAS, nom, formule, synonymes
     notes: "vérifié : /rest/pug/compound/name/107-13-1/property/MolecularFormula,IUPACName/JSON répond ; limite de 5 requêtes par seconde et 400 par minute (politique PubChem)"
   - id: wikidata
+    name: "Wikidata"
     enabled: true
     family: reference
     url: https://query.wikidata.org/sparql
     auth: none
     use: CAS (propriété P231), producteurs, lieux
   - id: ecics
+    name: "ECICS, codes douaniers européens"
     enabled: true
     family: reference
     url: https://ec.europa.eu/taxation_customs/dds2/ecics/
@@ -30,6 +33,7 @@ sources:
     use: CAS vers code douanier (nomenclature combinée)
     notes: pas d'API ; la page propose le téléchargement complet de la base (« Download all chemical substances »), à charger une fois et à rafraîchir par les mises à jour quotidiennes, plutôt que d'interroger les pages ; conditions d'utilisation à relire en phase 2, sinon codes proposés par l'IA marqués « à vérifier »
   - id: usgs_mcs
+    name: "USGS, statistiques des minerais"
     enabled: true
     family: reference
     url: https://www.usgs.gov/centers/national-minerals-information-center
@@ -43,6 +47,7 @@ sources:
     data_year: 2026
     data_url: "https://www.sciencebase.gov/catalog/file/get/69837e43b66b01367d7ec7c7?f=__disk__d3%2Fac%2F84%2Fd3ac8466552946c5e8caa2c2c6338d9e1aff655d"
   - id: un_comtrade
+    name: "UN Comtrade, commerce mondial"
     enabled: true
     family: reference
     url: https://comtradeapi.un.org/
@@ -52,6 +57,7 @@ sources:
 
   # --- Actualités ---
   - id: gdelt_doc
+    name: "GDELT, actualité mondiale"
     # Désactivée le 22 novembre 2026 : depuis le Mac, 13 échecs sur 13 en 14 jours (ConnectTimeout, HTTP 429), en
     # panne depuis le 20 octobre ; même en marche, elle ne donnait que des titres seuls, écartés depuis le 4 novembre.
     enabled: false
@@ -62,6 +68,7 @@ sources:
     use: actualités multilingues par requête (mots-clés des règles de veille)
     notes: vérifié ; mode=artlist, format=json, maxrecords 250 au plus, fenêtre glissante de 3 mois (startdatetime au format YYYYMMDDHHMMSS)
   - id: google_news_rss
+    name: "Google Actualités"
     enabled: true
     family: news
     url: https://news.google.com/rss/search
@@ -77,6 +84,7 @@ sources:
   # d'un mot de perturbation (goulot/collect/rules.py). lang : langue du flux, transmise au tri.
   # enabled: false tant que `goulot dev check-sources` n'a pas vérifié le flux depuis le Mac.
   - id: media_lesechos
+    name: "Les Échos"
     enabled: false
     family: media
     url: https://syndication.lesechos.fr/rss/rss_industrie-services.xml
@@ -86,6 +94,7 @@ sources:
     use: Les Échos, rubrique Industrie et services
     notes: "le 29 octobre 2026, depuis le Mac : HTTP 503 (« Backend fetch failed », serveur de cache Varnish) ; à retester"
   - id: media_lemonde_economie
+    name: "Le Monde, économie"
     enabled: true
     family: media
     url: https://www.lemonde.fr/economie/rss_full.xml
@@ -95,6 +104,7 @@ sources:
     use: Le Monde, rubrique Économie
     notes: vérifié depuis le Mac le 29 octobre 2026 (RSS 2.0, 20 articles datés avec résumé)
   - id: media_usinenouvelle
+    name: "L'Usine Nouvelle"
     # Désactivée le 22 novembre 2026 : le site refuse le flux depuis le Mac (HTTP 403, 12 échecs sur 12 en 14 jours).
     enabled: false
     family: media
@@ -105,6 +115,7 @@ sources:
     use: L'Usine Nouvelle, presse industrielle (chimie, métaux, énergie)
     notes: vérifié depuis le Mac le 29 octobre 2026 (40 articles datés ; résumé sur quelques-uns seulement, le filtre lit alors le titre)
   - id: media_euractiv
+    name: "Euractiv"
     enabled: false
     family: media
     url: https://www.euractiv.com/feed/
@@ -114,6 +125,7 @@ sources:
     use: Euractiv, politique européenne (énergie, industrie, commerce)
     notes: "le 29 octobre 2026, depuis le Mac : le flux redirige vers www.rapporteur.com, un autre domaine, refusé par la liste blanche ; laissé de côté tant que ce changement n'est pas compris"
   - id: media_politico_eu
+    name: "Politico Europe"
     enabled: true
     family: media
     url: https://www.politico.eu/feed/
@@ -123,6 +135,7 @@ sources:
     use: Politico Europe
     notes: vérifié depuis le Mac le 29 octobre 2026 (10 articles datés avec résumé)
   - id: media_dw_business
+    name: "Deutsche Welle, économie"
     enabled: true
     family: media
     url: https://rss.dw.com/rdf/rss-en-bus
@@ -132,6 +145,7 @@ sources:
     use: Deutsche Welle, économie (format RSS 1.0)
     notes: vérifié depuis le Mac le 29 octobre 2026 (18 articles datés avec résumé)
   - id: media_euronews_business
+    name: "Euronews, économie"
     enabled: true
     family: media
     url: https://www.euronews.com/rss?level=vertical&name=business
@@ -141,6 +155,7 @@ sources:
     use: Euronews, économie
     notes: vérifié depuis l'extérieur puis depuis le Mac le 29 octobre 2026 (RSS 2.0, 50 articles datés avec résumé)
   - id: media_chemanager
+    name: "CHEManager"
     enabled: true
     family: media
     url: https://chemanager-online.com/en/rss/type/news/
@@ -150,6 +165,7 @@ sources:
     use: CHEManager, presse spécialisée de la chimie européenne
     notes: "vérifié depuis le Mac le 5 novembre 2026 (RSS 2.0, 25 articles datés avec résumé) ; /en/rss.xml répondait 404"
   - id: media_handelsblatt
+    name: "Handelsblatt"
     enabled: true
     family: media
     url: https://feeds.cms.handelsblatt.com/unternehmen
@@ -159,6 +175,7 @@ sources:
     use: Handelsblatt, rubrique Entreprises
     notes: "vérifié depuis le Mac le 5 novembre 2026 (RSS 2.0, 20 articles datés avec résumé) ; l'ancienne adresse www.handelsblatt.com/contentexport/feed/unternehmen y redirige"
   - id: media_elpais_economia
+    name: "El País, économie"
     enabled: true
     family: media
     url: https://feeds.elpais.com/mrss-s/pages/ep/site/elpais.com/section/economia/portada
@@ -168,6 +185,7 @@ sources:
     use: El País, rubrique Économie
     notes: vérifié depuis le Mac le 29 octobre 2026 (40 articles datés avec résumé, dont Cinco Días)
   - id: media_ilsole24ore
+    name: "Il Sole 24 Ore"
     enabled: true
     family: media
     url: https://www.ilsole24ore.com/rss/economia.xml
@@ -179,6 +197,7 @@ sources:
 
   # Médias en anglais d'Asie, du Golfe et d'Amérique latine (proposés le 5 novembre 2026, adresses à vérifier).
   - id: media_focustaiwan
+    name: "Focus Taiwan"
     enabled: true
     family: media
     url: https://feeds.feedburner.com/rsscna/engnews
@@ -189,6 +208,7 @@ sources:
     use: Focus Taiwan (agence CNA), toute l'actualité en anglais ; Formosa Plastics, détroit de Taïwan, semi-conducteurs
     notes: "le 6 novembre 2026 : /rss/business.xml répondait 404 ; le flux FeedBurner, seul lien RSS de focustaiwan.tw, donne 54 articles datés avec résumé, liens vers focustaiwan.tw ; vérifié depuis le Mac le 6 novembre 2026"
   - id: media_businesstimes_sg
+    name: "The Business Times, Singapour"
     enabled: true
     family: media
     url: https://www.businesstimes.com.sg/rss/companies-markets
@@ -198,6 +218,7 @@ sources:
     use: The Business Times (Singapour) ; transport maritime, Malacca, pétrochimie de Jurong
     notes: vérifié depuis le Mac le 6 novembre 2026 (100 articles datés avec résumé)
   - id: media_et_energy
+    name: "The Economic Times, énergie"
     enabled: true
     family: media
     url: https://economictimes.indiatimes.com/industry/energy/rssfeeds/13358350.cms
@@ -207,6 +228,7 @@ sources:
     use: The Economic Times (Inde), énergie ; pétrole, gaz, GNL, matières premières de la pétrochimie
     notes: "vérifié depuis le Mac le 6 novembre 2026 (50 articles datés avec résumé) ; d'abord pris pour la rubrique chimie et engrais : le site ne lit que le numéro final, 13358350 est la rubrique énergie"
   - id: media_et_indl_goods
+    name: "The Economic Times, biens industriels"
     enabled: true
     family: media
     url: https://economictimes.indiatimes.com/industry/indl-goods/svs/rssfeeds/13357688.cms
@@ -216,6 +238,7 @@ sources:
     use: The Economic Times (Inde), biens industriels ; métaux et mines, acier, chimie et engrais, importations et droits antidumping indiens
     notes: "le 6 novembre 2026 : la page des flux du site (relevée par check-sources) n'a plus de rubrique métaux ni chimie ; ce flux les regroupe ; à confirmer par check-sources"
   - id: media_nikkei_asia
+    name: "Nikkei Asia"
     enabled: false
     family: media
     url: https://asia.nikkei.com/rss/feed/nar
@@ -225,6 +248,7 @@ sources:
     use: Nikkei Asia ; chimie japonaise, métaux rares, contrôles chinois à l'export
     notes: "le 6 novembre 2026 : 50 titres sans date ni résumé : écarté par la règle du 4 novembre, laissé désactivé"
   - id: media_gulftimes
+    name: "Gulf Times"
     enabled: true
     family: media
     url: https://www.gulf-times.com/rssFeed/2
@@ -234,6 +258,7 @@ sources:
     use: Gulf Times (Qatar), économie ; méthanol et gaz du Golfe, détroit d'Ormuz
     notes: "le 6 novembre 2026 : /rss/business renvoyait la page qui liste les flux ; « Business » y est /rssFeed/2 : 50 articles datés avec résumé ; vérifié depuis le Mac le 6 novembre 2026"
   - id: media_bnamericas
+    name: "BNamericas"
     enabled: false
     family: media
     url: https://www.bnamericas.com/en/rss
@@ -245,6 +270,7 @@ sources:
   # Presse spécialisée (décision du 10 novembre 2026) : les flux généralistes ne gardent presque rien pour les matières
   # suivies (8 articles en 14 jours pour 14 flux) et Google News ne donne que des titres.
   - id: media_mining_com
+    name: "Mining com"
     enabled: false
     family: media
     url: https://www.mining.com/feed/
@@ -256,6 +282,7 @@ sources:
   # Chine et mines (25 novembre 2026, à la demande de l'utilisateur) : à vérifier depuis le Mac
   # (« goulot dev check-sources --only media_ »), activées seulement si le flux donne des articles datés avec résumé.
   - id: media_smm
+    name: "Shanghai Metals Market"
     enabled: false
     family: media
     url: https://rss.metal.com/news/translation.xml
@@ -265,6 +292,7 @@ sources:
     use: SMM (Shanghai Metals Market), actualités en anglais ; métaux et marché chinois (lithium, gallium, usines, arrêts, quotas)
     notes: "le 25 novembre 2026, depuis le Mac : flux arrêté (derniers articles d'avril 2022, sans résumé ; le flux « insight » s'arrête en juillet 2023) ; la page d'accueil n'annonce aucun flux et ses articles sont construits par un script ; laissé désactivé"
   - id: media_miningweekly
+    name: "Mining Weekly"
     enabled: true
     family: media
     url: https://www.miningweekly.com/page/latest-news/feed
@@ -274,6 +302,7 @@ sources:
     use: Mining Weekly ; mines du monde (Afrique, Australie, Amériques, Asie), grèves, permis, accidents
     notes: "vérifié le 25 novembre 2026 depuis le Mac : 36 articles datés avec résumé ; activé avec l'accord de l'utilisateur"
   - id: media_miningweekly_asia
+    name: "Mining Weekly, Asie"
     enabled: false
     family: media
     url: https://www.miningweekly.com/page/asia/feed
@@ -283,6 +312,7 @@ sources:
     use: Mining Weekly, rubrique Asie ; Chine, Indonésie, Australie côté Asie
     notes: "le 25 novembre 2026 : mêmes 33 articles que le flux « Latest News » ; laissé désactivé"
   - id: media_mining_technology
+    name: "Mining Technology"
     enabled: true
     family: media
     url: https://www.mining-technology.com/feed/
@@ -292,6 +322,7 @@ sources:
     use: Mining Technology ; projets miniers, production, sécurité des mines
     notes: "vérifié le 25 novembre 2026 depuis le Mac : 10 articles datés avec résumé ; activé avec l'accord de l'utilisateur"
   - id: media_globalminingreview
+    name: "Global Mining Review"
     enabled: false
     family: media
     url: https://www.globalminingreview.com/rss/mining.xml
@@ -301,6 +332,7 @@ sources:
     use: Global Mining Review ; mines et traitement des minerais
     notes: "le 25 novembre 2026 : HTTP 404 (adresse introuvable) ; laissé désactivé"
   - id: media_cen
+    name: "Chemical & Engineering News"
     enabled: true
     family: media
     url: https://cen.acs.org/feeds/rss/latestnews.xml
@@ -310,6 +342,7 @@ sources:
     use: Chemical & Engineering News ; industrie chimique, arrêts et accidents d'usines, mesures commerciales
     notes: "vérifié le 12 novembre 2026 depuis le Mac : 200 articles datés, 178 avec résumé ; activé"
   - id: media_splash247
+    name: "Splash247"
     enabled: true
     family: media
     url: https://splash247.com/feed/
@@ -319,6 +352,7 @@ sources:
     use: Splash247 ; transport maritime, détroits, ports, grèves de dockers
     notes: "vérifié le 12 novembre 2026 depuis le Mac : 10 articles datés avec résumé ; activé"
   - id: media_gcaptain
+    name: "gCaptain"
     enabled: true
     family: media
     url: https://gcaptain.com/feed/
@@ -328,6 +362,7 @@ sources:
     use: gCaptain ; transport maritime, accidents, canaux et détroits
     notes: "vérifié le 12 novembre 2026 depuis le Mac : 12 articles datés avec résumé ; activé"
   - id: media_maritime_executive
+    name: "The Maritime Executive"
     enabled: true
     family: media
     url: https://maritime-executive.com/articles.rss
@@ -339,6 +374,7 @@ sources:
 
   # --- Aléas naturels ---
   - id: gdacs
+    name: "GDACS, alertes de catastrophes"
     enabled: true
     family: hazard
     url: https://www.gdacs.org/xml/rss.xml
@@ -346,6 +382,7 @@ sources:
     frequency: 3h
     use: cyclones, inondations, séismes, volcans, sécheresses
   - id: copernicus_ems
+    name: "Copernicus, cartographie d'urgence"
     enabled: true
     family: hazard
     url: https://mapping.emergency.copernicus.eu/activations/api/activations/
@@ -354,12 +391,14 @@ sources:
     use: activations de la cartographie rapide Copernicus (inondations, incendies, séismes, accidents industriels) des 30 derniers jours ; centre de la zone, sans contour
     notes: vérifié depuis le Mac le 27 octobre 2026 (JSON paginé, count/next/results, sans clé) ; réutilisation libre en indiquant la source, « © Union européenne, Copernicus Emergency Management Service »
   - id: usgs_earthquakes
+    name: "USGS, séismes"
     enabled: true
     family: hazard
     url: https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/2.5_day.geojson
     auth: none
     frequency: 3h
   - id: nasa_firms
+    name: "NASA FIRMS, incendies"
     enabled: true
     family: hazard
     url: https://firms.modaps.eosdis.nasa.gov/api/
@@ -368,6 +407,7 @@ sources:
     use: incendies actifs près des sites
     notes: "/api/area/csv/<MAP_KEY>/<produit>/<ouest,sud,est,nord>/<1 à 5 jours>, produits VIIRS_NOAA21_NRT et VIIRS_NOAA20_NRT (Suomi NPP, VIIRS_SNPP_NRT, s'arrête le 2 novembre 2026) ; 5 000 transactions par 10 minutes ; la clé est dans le chemin de l'URL, expurgée des journaux"
   - id: noaa_nhc
+    name: "NOAA, centre des ouragans"
     enabled: true
     family: hazard
     url: https://www.nhc.noaa.gov/
@@ -377,6 +417,7 @@ sources:
     notes: vérifié ; flux RSS index-at.xml (Atlantique) et index-ep.xml (Pacifique Est)
 
   - id: nws_alerts
+    name: "Service météorologique américain, alertes"
     enabled: true
     family: hazard
     url: https://api.weather.gov/alerts/active
@@ -389,6 +430,7 @@ sources:
 
   # --- Logistique ---
   - id: imf_portwatch_chokepoints
+    name: "FMI PortWatch, détroits"
     enabled: true
     family: logistics
     url: https://services9.arcgis.com/weJ1QsnbMYJlCHdG/ArcGIS/rest/services/Daily_Chokepoints_Data/FeatureServer
@@ -397,6 +439,7 @@ sources:
     use: passages quotidiens et volumes estimés dans 28 détroits (données AIS)
     notes: conditions d'utilisation du FMI ; citer « UN Global Platform ; IMF PortWatch »
   - id: pegelonline
+    name: "PEGELONLINE, niveaux des fleuves allemands"
     enabled: true
     family: logistics
     url: https://www.pegelonline.wsv.de/webservices/rest-api/v2/
@@ -404,6 +447,7 @@ sources:
     frequency: daily
     use: niveau du Rhin à Kaub (station KAUB) et autres voies navigables allemandes
   - id: usgs_water
+    name: "USGS, niveau du Mississippi"
     # Ajoutée le 22 novembre 2026 et activée le même jour avec l'accord de l'utilisateur, après essai depuis le Mac
     # (Saint-Louis et Bâton-Rouge répondent ; Memphis, 07032000, ne publie pas de hauteur d'eau).
     enabled: true
@@ -416,6 +460,7 @@ sources:
 
   # --- Politique commerciale ---
   - id: federal_register
+    name: "Federal Register, journal officiel américain"
     enabled: true
     family: policy
     url: https://www.federalregister.gov/api/v1/
@@ -423,6 +468,7 @@ sources:
     frequency: daily
     use: droits de douane et contrôles américains
   - id: eurlex_oj_l
+    name: "EUR-Lex, journal officiel de l'UE"
     enabled: true
     family: policy
     url: https://eur-lex.europa.eu/EN/display-feed.rss?rssId=165
@@ -431,6 +477,7 @@ sources:
     use: actes du Journal officiel de l'UE, série L (droits antidumping et compensateurs, mesures restrictives, modifications de REACH), filtrés par les règles de veille sur le Mac
     notes: vérifié depuis le Mac le 27 octobre 2026 (flux RSS des 100 derniers actes, sans compte) ; réutilisation libre en indiquant la source (décision 2011/833/UE)
   - id: ofac_sanctions
+    name: "OFAC, sanctions américaines"
     enabled: true
     family: policy
     url: https://ofac.treasury.gov/
@@ -439,6 +486,7 @@ sources:
     extra_hosts: [sanctionslist.ofac.treas.gov]
     notes: listes SDN servies par le Sanctions List Service (sanctionslist.ofac.treas.gov) ; adresse exacte du fichier à relever en phase 3
   - id: mofcom
+    name: "Ministère chinois du Commerce"
     # Ajoutée le 22 novembre 2026 et activée le même jour avec l'accord de l'utilisateur, après essai depuis le Mac
     # (7 annonces lues avec leur texte ; la liste « 政策发布 » est construite par un script ; le bureau du contrôle des
     # exportations et le site anglais refusent la connexion chiffrée).
@@ -459,6 +507,7 @@ sources:
   # Allemagne vérifiés depuis le Mac et activés le 14 novembre 2026 ; la Corée reste désactivée tant qu'aucune clé
   # n'est enregistrée.
   - id: tceq_emissions
+    name: "Registre des émissions du Texas"
     enabled: true
     family: registry
     url: https://www2.tceq.texas.gov/oce/eer/RSSDataFeed.xml
@@ -469,6 +518,7 @@ sources:
     use: Texas, TCEQ ; incidents avec émissions, arrêts, démarrages et maintenances déclarés par les usines (déclaration sous 24 h), flux mis à jour chaque heure ; fiche de chaque déclaration et recherche par exploitant, comté ou numéro d'installation (50 lignes au plus par réponse) ; data.epa.gov (EPA, Toxics Release Inventory, service Envirofacts, sans clé) donne l'exploitant légal, le comté et l'État d'un site américain
     notes: "flux et fiches lus depuis le Mac le 14 novembre 2026 (goulot dev check-sources) ; rejeu du 10 février au 10 mars 2021 par goulot dev records-history : 8 déclarations pour les sites des chaînes types ; couvre le Texas seulement"
   - id: presseportal_blaulicht
+    name: "Presseportal, police et pompiers allemands"
     enabled: true
     family: registry
     url: https://www.presseportal.de/blaulicht
@@ -478,6 +528,7 @@ sources:
     use: Allemagne, Presseportal ; communiqués de la police et des pompiers, un flux par ville où les chaînes types ont un site (/rss/polizei/r/<ville>.rss2)
     notes: "flux de Cologne (« Köln ») lu depuis le Mac le 14 novembre 2026 ; aucune entrée ne nommait un site suivi ces semaines-là : utilité pas encore prouvée"
   - id: bodacc
+    name: "BODACC, annonces légales"
     enabled: true
     family: registry
     url: https://bodacc-datadila.opendatasoft.com/api/explore/v2.1/catalog/datasets/annonces-commerciales/records
@@ -487,6 +538,7 @@ sources:
     use: France, Bulletin officiel des annonces civiles et commerciales (DILA, Licence Ouverte) ; tout le bulletin des procédures collectives de chaque jour, dimanche compris (sauvegarde, redressement, liquidation, plans, clôtures), gardé 50 jours dans la base et rapproché sur le Mac des fournisseurs français de Ma chaîne (goulot/private/legal.py) ; la question posée ne nomme aucune entreprise
     notes: "API Opendatasoft sans clé (records, 100 par page, décalage limité à 10 000) ; filtre familleavis=\"collective\" and dateparution=date'AAAA-MM-JJ' ; jugement et listepersonnes sont du JSON dans une chaîne ; lu depuis le Mac le 28 novembre 2026 : 862 annonces le 26, 1 747 le 27, 439 le dimanche 22, 90 % avec leur SIREN"
   - id: opendart
+    name: "Open DART, registre coréen des entreprises"
     enabled: false
     family: registry
     url: https://opendart.fss.or.kr/api/list.json
@@ -499,6 +551,7 @@ sources:
 
   # --- Énergie ---
   - id: eia
+    name: "EIA, énergie américaine"
     enabled: true
     family: energy
     url: https://api.eia.gov/v2/
@@ -509,6 +562,7 @@ sources:
 
   # --- Prix : sources officielles d'abord (docs/SPEC.md, section 6) ---
   - id: dce
+    name: "Bourse de Dalian"
     enabled: true
     family: price
     url: https://www.dce.com.cn/
@@ -518,6 +572,7 @@ sources:
     use: Dalian, cours de clôture et de compensation quotidiens ; polyéthylène (LLDPE), PVC, polypropylène, éthylène glycol, styrène, GPL, benzène (depuis le 8 juillet 2025)
     notes: "non branchée : le 19 octobre 2026, le site ne répondait pas depuis le Mac (délai de connexion dépassé), ni depuis le bac à sable ; à retester ; licence de redistribution à vérifier avant toute vente"
   - id: czce
+    name: "Bourse de Zhengzhou"
     enabled: true
     family: price
     url: https://www.czce.com.cn/
@@ -527,6 +582,7 @@ sources:
     use: Zhengzhou ; méthanol, PTA, paraxylène, propylène (depuis le 22 juillet 2025), urée, soude caustique, carbonate de sodium, PET bouteille, fibre polyester, verre
     notes: "branchée (goulot/prices/czce.py) : fichier quotidien public /cn/DFSStaticFiles/Future/<AAAA>/<AAAAMMJJ>/FutureDataDaily.txt, vérifié depuis le Mac le 19 octobre 2026 ; la page d'accueil répond HTTP 412 aux requêtes automatisées ; licence de redistribution à vérifier avant toute vente"
   - id: shfe_ine
+    name: "Bourse de Shanghai"
     enabled: true
     extra_hosts: [www.ine.cn]
     family: price
@@ -536,6 +592,7 @@ sources:
     use: "Shanghai ; caoutchouc naturel, caoutchouc butadiène, bitume, fioul ; plateforme INE (www.ine.cn) : pétrole brut SC, fioul à basse teneur en soufre"
     notes: "branchée (goulot/prices/shfe.py) : fichier JSON quotidien /data/tradedata/future/dailydata/kx<AAAAMMJJ>.dat, vérifié depuis le Mac le 19 octobre 2026 ; licence de redistribution à vérifier avant toute vente"
   - id: gfex
+    name: "Bourse de Guangzhou"
     enabled: false
     family: price
     url: https://www.gfex.com.cn/
@@ -544,6 +601,7 @@ sources:
     use: Guangzhou ; carbonate de lithium, silicium industriel, polysilicium
     notes: "désactivée : le 19 octobre 2026, depuis le Mac aussi, le certificat présenté est celui de *.cdn.myqcloud.com ; aucune exception à la vérification des certificats ; à retester"
   - id: nbs_china_prices
+    name: "Statistiques chinoises, prix de marché"
     enabled: true
     family: price
     url: https://www.stats.gov.cn/sj/zxfb/
@@ -552,6 +610,7 @@ sources:
     use: Bureau national des statistiques chinois, « prix de marché des principaux moyens de production » ; 50 produits en 9 familles, dont acide sulfurique 98 %, soude liquide 32 %, méthanol, benzène, éthanol 95 %, polyéthylène LLDPE, polypropylène, acide acétique, caoutchouc butadiène, fil polyester, phosphate de fer lithié, GNL, GPL, essence, gazole, paraffine
     notes: "tableaux HTML des communiqués, en chinois ; analyser le tableau avec une liste blanche de noms de produits ; statistiques publiques, citer la source ; vérifié : communiqués « 流通领域重要生产资料市场价格变动情况 » vers le 4, le 14 et le 24"
   - id: bls_ppi
+    name: "BLS, prix à la production américains"
     enabled: true
     family: price
     url: https://api.bls.gov/publicAPI/v2/timeseries/data/
@@ -561,6 +620,7 @@ sources:
     use: "indices de prix à la production américains de la chimie (famille WPU06 : chimie industrielle WPU061, chimie organique de base WPU0614, résines plastiques…)"
     notes: "clé gratuite sur inscription ; données publiques ; avec clé : 500 requêtes par jour, 50 séries et 20 ans par requête"
   - id: eurostat
+    name: "Eurostat, prix à la production"
     enabled: true
     family: price
     url: https://ec.europa.eu/eurostat/api/dissemination/
@@ -569,6 +629,7 @@ sources:
     use: indices de prix à la production de la chimie (jeu sts_inpp_m, NACE C20) ; commerce extérieur Comext par code NC à 8 chiffres (valeur et quantité, d'où un prix unitaire mensuel)
     notes: "vérifié : statistics/1.0/data/sts_inpp_m répond en JSON-stat 2.0 ; point d'accès Comext à confirmer (api/comext/dissemination) ; réutilisation libre avec citation"
   - id: us_census_trade
+    name: "Census, importations américaines"
     enabled: true
     family: price
     url: https://api.census.gov/data/timeseries/intltrade/imports/hs
@@ -577,6 +638,7 @@ sources:
     use: importations américaines par code à 10 chiffres et par pays d'origine (GEN_VAL_MO, GEN_QY1_MO, UNIT_QY1), d'où un prix unitaire mensuel par CAS
     notes: "clé gratuite désormais obligatoire (paramètre key=, réponse « Missing Key » sans elle), expurgée des journaux ; données publiques ; conditions d'utilisation (lues le 20 octobre 2026) : afficher en évidence « This product uses the Census Bureau Data API but is not endorsed or certified by the Census Bureau. » ; ne jamais utiliser ces données, seules ou combinées, pour identifier une personne ou une entreprise ; ne pas présenter comme données du Census Bureau un prix calculé par Goulot ; appels limités et espacés"
   - id: world_bank_pink_sheet
+    name: "Banque mondiale, prix des matières premières"
     enabled: true
     extra_hosts: [thedocs.worldbank.org]
     family: price
@@ -587,6 +649,7 @@ sources:
     use: Brent, Dubaï, WTI, gaz naturel Europe et États-Unis, GNL Japon, charbon, urée, DAP, chlorure de potassium, roche phosphatée
     notes: fichier mensuel CMO-Historical-Data-Monthly.xlsx, servi par thedocs.worldbank.org (adresse relevée le 15 octobre 2026, elle change à chaque mise à jour) ; seule source gratuite du gaz européen, en moyenne mensuelle
   - id: fred
+    name: "FRED, séries de la Fed de Saint-Louis"
     enabled: true
     family: price
     url: https://api.stlouisfed.org/fred/
@@ -596,6 +659,7 @@ sources:
     notes: clé gratuite et facultative ; chaque série porte ses propres conditions ; préférer la source d'origine quand elle répond
   # Dépannage seulement : points d'accès non officiels, usage personnel, jamais pour une série qui existe ci-dessus.
   - id: yahoo_chart
+    name: "Yahoo Finance"
     enabled: true
     family: price
     url: https://query1.finance.yahoo.com/v8/finance/chart/
@@ -604,6 +668,7 @@ sources:
     use: dépannage, par exemple le gaz européen TTF au jour le jour, qu'aucune source officielle gratuite ne publie
     notes: point d'accès non officiel, usage personnel ; appelé directement par le client maison, sans yfinance
   - id: stooq
+    name: "Stooq"
     enabled: true
     family: price
     url: https://stooq.com/
@@ -616,6 +681,7 @@ sources:
 
   # --- Bibliothèque de cas : sources d'événements passés (docs/SPEC.md, section 6) ---
   - id: emars
+    name: "eMARS, accidents industriels européens"
     enabled: true
     family: history
     url: https://industry.eea.europa.eu/seveso/accidents
@@ -623,12 +689,14 @@ sources:
     use: accidents industriels majeurs déclarés dans l'Union européenne (directive Seveso), avec date, site et substances
     notes: base gérée par l'Agence européenne pour l'environnement depuis le 1er janvier 2026 (auparavant le JRC) ; téléchargement public, sans API ; conditions à relire
   - id: gdacs_archive
+    name: "GDACS, archives des catastrophes"
     enabled: true
     family: history
     url: https://www.gdacs.org/
     auth: none
     use: catastrophes naturelles passées (cyclones, séismes, inondations), dates et zones
   - id: reliefweb
+    name: "ReliefWeb, crises passées"
     enabled: false
     family: history
     url: https://api.reliefweb.int/
@@ -638,6 +706,7 @@ sources:
 
   # --- Carte (appelée par le navigateur uniquement) ---
   - id: openfreemap
+    name: "OpenFreeMap, fond de carte"
     enabled: false   # appelée par le navigateur seulement (CSP), jamais par le serveur
     family: map
     url: https://tiles.openfreemap.org/
