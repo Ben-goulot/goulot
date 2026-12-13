@@ -10,6 +10,7 @@ import { Markets } from "./watch/Markets";
 import { Reliability } from "./watch/Reliability";
 import { Sheet } from "./watch/Sheet";
 import { SystemSettings } from "./watch/SystemSettings";
+import { WatchHealth } from "./watch/WatchHealth";
 import { WatchSettings } from "./watch/WatchSettings";
 import { PrivacyContext } from "./private/privacy";
 import { Icon, Logo } from "./ui/Icon";
@@ -248,6 +249,7 @@ export default function App() {
         {page === "reglages" && (
           <>
             <WatchSettings />
+            <WatchHealth />
             <SystemSettings />
             <VaultPage status={status} grant={grant} refresh={refresh} onUnlock={unlock} setMessage={setMessage} />
             <Secrets />

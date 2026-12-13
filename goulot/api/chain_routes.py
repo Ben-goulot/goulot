@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import logging
 import re
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx2
@@ -359,6 +359,27 @@ def build_router(ctx: AppContext) -> APIRouter:
                 "MAX(CASE WHEN ok = 1 THEN started_at END) AS last_ok FROM collect_runs "
                 "GROUP BY source ORDER BY source")]
         return {**freshness(ctx.db, _now()), "sources": sources}
+
+    @router.get("/watch/health")
+    def watch_health() -> dict[str, Any]:
+        """The « Santé de la veille » panel: each source of the watch, by family, with its state and since when, and
+        the passes of the last 7 days. Public tables and the sources config only."""
+        from goulot.collect.health import FAMILY_LABELS, cycle_rate, source_health
+        from goulot.collect.runner import freshness
+
+        now = _now()
+        with ctx.db.connect() as conn:
+            sources = source_health(conn, now)
+            ok, total = cycle_rate(conn, now - timedelta(days=7), now)
+        families: dict[str, list[dict[str, Any]]] = {}
+        for s in sources:  # already in display order
+            families.setdefault(s.family, []).append({
+                "id": s.id, "name": s.name, "state": s.state,
+                "since": s.since.isoformat() if s.since else None,
+                "last_ok": s.last_ok.isoformat() if s.last_ok else None})
+        return {**freshness(ctx.db, now), "week": {"ok": ok, "total": total},
+                "families": [{"family": f, "label": FAMILY_LABELS.get(f, "Autres sources"), "sources": items}
+                             for f, items in families.items()]}
 
     @router.get("/llm/spend")
     def llm_spend() -> dict[str, dict[str, float]]:
