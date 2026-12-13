@@ -141,7 +141,25 @@ def test_unverified_is_said_once_for_every_material(ctx: AppContext) -> None:
     assert "Problème potentiel à 6 semaines" in alert.text
 
 
-def test_personal_calm_after_unverified_is_not_announced(ctx: AppContext) -> None:
+def test_end_of_a_problem_is_still_said_after_unverified(ctx: AppContext) -> None:
+    prepared(ctx)
+    from goulot.pipeline.verdict import Verdict
+
+    row = ("INSERT INTO verdicts (id, material_id, scope, verdict, pressure, explanation, created_at, current) "
+           "VALUES (?, ?, 'market', ?, 0, '', ?, 0)")
+    calm = Verdict(verdict="ras", pressure=0)
+    with ctx.db.transaction() as conn:
+        mid = conn.execute("SELECT material_id FROM verdicts WHERE current = 1").fetchone()[0]
+        conn.execute(row, ("m1", mid, "ras", (NOW - timedelta(days=3)).isoformat()))
+        conn.execute(row, ("m2", mid, "unverified", (NOW - timedelta(days=2)).isoformat()))
+        assert service.verdict_alerts(conn, [(mid, calm)], NOW) == []  # calm before and after the outage
+        conn.execute(row, ("m3", mid, "pot", (NOW - timedelta(days=1)).isoformat()))
+        conn.execute(row, ("m4", mid, "unverified", (NOW - timedelta(hours=1)).isoformat()))
+        (alert,) = service.verdict_alerts(conn, [(mid, calm)], NOW)  # the problem ended during the outage
+    assert "Rien à signaler" in alert.text
+
+
+def test_personal_calm_after_unverified_is_said_only_after_a_problem(ctx: AppContext) -> None:
     from types import SimpleNamespace
 
     from tests.test_collect import validated_chain
@@ -151,10 +169,31 @@ def test_personal_calm_after_unverified_is_not_announced(ctx: AppContext) -> Non
     row = ("INSERT INTO verdicts (id, material_id, scope, verdict, pressure, explanation, created_at, current) "
            "VALUES (?, ?, 'personal', ?, 0, '', ?, 0)")
     with ctx.db.transaction() as conn:
-        conn.execute(row, ("p1", material_id, "pot", (NOW - timedelta(days=2)).isoformat()))
-        assert len(service.personal_alerts(conn, [(material_id, calm)], NOW)) == 1  # a real calm-down is news
-        conn.execute(row, ("p2", material_id, "unverified", (NOW - timedelta(hours=1)).isoformat()))
+        conn.execute(row, ("p1", material_id, "ras", (NOW - timedelta(days=3)).isoformat()))
+        conn.execute(row, ("p2", material_id, "unverified", (NOW - timedelta(days=2)).isoformat()))
         assert service.personal_alerts(conn, [(material_id, calm)], NOW) == []  # the watch is back: not news
+        conn.execute(row, ("p3", material_id, "ant", (NOW - timedelta(days=1)).isoformat()))
+        conn.execute(row, ("p4", material_id, "unverified", (NOW - timedelta(hours=1)).isoformat()))
+        (alert,) = service.personal_alerts(conn, [(material_id, calm)], NOW)  # « Anticiper stock » is over
+    assert "Rien à signaler" in alert.text and "pour ton approvisionnement" in alert.text
+
+
+def test_a_health_message_that_failed_to_send_is_tried_again(ctx: AppContext) -> None:
+    def offline(text: str) -> None:
+        raise ConnectionError("network not back yet")
+
+    sent: list[str] = []
+    week = "health-2026-W51"
+    point = service.Alert("health_week", week, "Goulot · santé de la veille, semaine du 14 au 20 décembre")
+    assert service.dispatch(ctx.db, [point], offline, NOW) == 0  # the Mac wakes, the network is not back
+    assert service.dispatch(ctx.db, [point], sent.append, NOW + timedelta(hours=3)) == 1  # the next pass sends it
+    assert service.dispatch(ctx.db, [point], sent.append, NOW + timedelta(hours=6)) == 0  # once
+    budget = service.Alert("budget", "budget-80-2026-10", "Goulot : 80 % du plafond de veille.")
+    assert service.dispatch(ctx.db, [budget], offline, NOW) == 0
+    assert service.dispatch(ctx.db, [budget], sent.append, NOW + timedelta(hours=3)) == 0  # other alerts unchanged
+    with ctx.db.connect() as conn:
+        stored = conn.execute("SELECT sent_at, error FROM alerts WHERE dedupe_key = ?", (week,)).fetchone()
+    assert sent == [point.text] and stored[0] is not None and stored[1] == ""
 
 
 # --- weekly digest ----------------------------------------------------------------------------------------

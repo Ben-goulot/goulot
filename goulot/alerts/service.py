@@ -3,9 +3,11 @@
 Triggers: a verdict change; a new confirmed event of severity hint ≥ 3; AI spending at 80 % and 100 % of the watch
 cap (with the offer to raise it when a severity-3 event is under way); a security event; and one health alert, when
 no pass succeeded for 12 hours and at least 5 passes failed in a row (about 12 hours of Mac switched on), once per
-outage and for every material, instead of announcing each one's « Non vérifié » and its return to « Rien à
-signaler ». No alert per source: their state is in the Monday point (weekly_health.py) and the « Santé de la veille »
-panel. At most one alert per material and per hour, except « Anticiper stock ».
+outage and for every material, instead of announcing each one's « Non vérifié », and its return to « Rien à
+signaler » when it was already calm before (the end of a « Problème potentiel » or « Anticiper stock » is still said).
+That alert and the Monday point are sent again at the next pass when sending failed. No alert per source: their state
+is in the Monday point (weekly_health.py) and the « Santé de la veille » panel. At most one alert per material and per
+hour, except « Anticiper stock ».
 During the break-in, verdict alerts end with « (rodage) ». « Alertes discrètes »: no material name at all.
 Texts are written by the code; titles that come from articles are clipped and neutralized; no link, no private data.
 """
@@ -31,6 +33,7 @@ UNVERIFIED_TEXT = ("Goulot : la veille ne voit plus rien depuis plus de 12 heure
                    "Tant que cela dure, « Rien à signaler » devient « Non vérifié ». "
                    "Le détail est dans Réglages, « Santé de la veille ».")
 TITLE_CHARS = 120
+RESENT_KINDS = ("unverified", "health_week")  # one message per outage or per week: a failed send is tried again
 SECURITY_KINDS = {
     "unlock_blocked": "Ouverture du coffre bloquée après des échecs répétés.",
     "passkey_registered": "Une nouvelle clé d'accès a été enregistrée sur le coffre.",
@@ -59,6 +62,13 @@ def _name(conn: sqlite3.Connection, material_id: str) -> str:
     return str(row[0]) if row else "une matière"
 
 
+def _before_outage(conn: sqlite3.Connection, material_id: str, scope: str) -> str | None:
+    """The verdict the material had before « Non vérifié »: the latest earlier one that is not « Non vérifié »."""
+    row = conn.execute("SELECT verdict FROM verdicts WHERE material_id = ? AND scope = ? AND current = 0 "
+                       "AND verdict != 'unverified' ORDER BY created_at DESC LIMIT 1", (material_id, scope)).fetchone()
+    return str(row[0]) if row else None
+
+
 def verdict_alerts(conn: sqlite3.Connection, changed: Sequence[tuple[str, object]], at: datetime) -> list[Alert]:
     out = []
     for material_id, v in changed:
@@ -68,8 +78,11 @@ def verdict_alerts(conn: sqlite3.Connection, changed: Sequence[tuple[str, object
             "ORDER BY created_at DESC LIMIT 1", (material_id,)).fetchone()
         if previous is None and verdict == "ras":
             continue  # a first « Rien à signaler » is not news
-        if verdict == "unverified" or (verdict == "ras" and previous[0] == "unverified"):
-            continue  # the whole watch was down or is back: said once, for every material, by health_alerts
+        if verdict == "unverified":
+            continue  # said once, for every material, by health_alerts
+        if (verdict == "ras" and previous[0] == "unverified"
+                and _before_outage(conn, material_id, "market") in (None, "ras")):
+            continue  # the watch is back and nothing else changed; the end of a problem during the outage is said
         row = conn.execute("SELECT break_in FROM verdicts WHERE material_id = ? AND scope = 'market' "
                            "AND current = 1", (material_id,)).fetchone()
         text = f"Goulot · {_name(conn, material_id)} : {getattr(v, 'label', verdict)}."
@@ -98,8 +111,9 @@ def personal_alerts(conn: sqlite3.Connection, changed: Sequence[tuple[str, objec
             "ORDER BY created_at DESC LIMIT 1", (material_id,)).fetchone()
         if (previous is None and verdict == "ras") or verdict == "unverified":
             continue  # a first calm is not news; « non vérifié » is said once, for every material, by health_alerts
-        if verdict == "ras" and previous[0] == "unverified":
-            continue  # nor is the return of the watch
+        if (verdict == "ras" and previous[0] == "unverified"
+                and _before_outage(conn, material_id, "personal") in (None, "ras")):
+            continue  # nor is the return of the watch, unless it ends a problem
         label = {"ant": "Anticiper stock", "pot": "Problème potentiel", "ras": "Rien à signaler"}[verdict]
         head = f"Goulot · {_name(conn, material_id)} : {label} (pour ton approvisionnement)."
         window = getattr(v, "window_weeks", None)
@@ -191,13 +205,16 @@ def security_alerts(conn: sqlite3.Connection, since_id: int) -> list[Alert]:
 
 
 def dispatch(db: Database, alerts: list[Alert], sender: Sender | None, at: datetime) -> int:
-    """Record and send new alerts (once per dedupe key), at most one per material per hour unless urgent."""
+    """Record and send new alerts (once per dedupe key), at most one per material per hour unless urgent. The
+    outage alert and the Monday point, whose send failed (the Mac wakes before its network), are tried again."""
     sent = 0
     with db.transaction() as conn:
         discreet = get_setting(conn, "alerts_discreet") == "1"
     for alert in alerts:
         with db.transaction() as conn:
-            if conn.execute("SELECT 1 FROM alerts WHERE dedupe_key = ?", (alert.dedupe_key,)).fetchone():
+            stored = conn.execute("SELECT sent_at, error FROM alerts WHERE dedupe_key = ?",
+                                  (alert.dedupe_key,)).fetchone()
+            if stored is not None and not (alert.kind in RESENT_KINDS and stored[0] is None and stored[1]):
                 continue
             if alert.material_id and not alert.urgent:
                 recent = conn.execute("SELECT 1 FROM alerts WHERE material_id = ? AND created_at >= ? AND sent_at "
@@ -207,8 +224,12 @@ def dispatch(db: Database, alerts: list[Alert], sender: Sender | None, at: datet
             text = "Goulot : un verdict a changé, ouvre l'app." if discreet and alert.material_id else alert.text
             text = defang(text)
             kept = text if discreet and alert.material_id else defang(alert.stored_text or alert.text)
-            conn.execute("INSERT INTO alerts (kind, material_id, dedupe_key, text, created_at) VALUES (?, ?, ?, ?, ?)",
-                         (alert.kind, alert.material_id, alert.dedupe_key, kept, at.isoformat()))
+            if stored is None:
+                conn.execute("INSERT INTO alerts (kind, material_id, dedupe_key, text, created_at) "
+                             "VALUES (?, ?, ?, ?, ?)", (alert.kind, alert.material_id, alert.dedupe_key, kept,
+                                                       at.isoformat()))
+            else:  # a retry: the text sent now is the one kept
+                conn.execute("UPDATE alerts SET text = ? WHERE dedupe_key = ?", (kept, alert.dedupe_key))
         error = ""
         if sender is not None:
             try:
