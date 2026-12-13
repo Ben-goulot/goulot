@@ -6,6 +6,7 @@ import sqlite3
 from datetime import UTC, date, datetime, timedelta
 
 import pytest
+from fastapi.testclient import TestClient
 
 from goulot.alerts import weekly_health
 from goulot.api.context import AppContext
@@ -13,6 +14,7 @@ from goulot.collect import health
 from goulot.collect.base import load_sources
 from goulot.llm.budget import watch_mode
 from goulot.pipeline import cycle
+from tests.conftest import login
 
 AT = datetime(2026, 12, 21, 10, tzinfo=UTC)  # Monday 21 December, 11:00 in Paris
 MONDAY_EARLY = datetime(2026, 12, 21, 5, tzinfo=UTC)  # 06:00 in Paris
@@ -122,3 +124,20 @@ def test_notify_sends_the_weekly_point_once(ctx: AppContext) -> None:
     with ctx.db.connect() as conn:
         rows = conn.execute("SELECT text FROM alerts WHERE kind = 'health_week'").fetchall()
     assert len(rows) == 1 and rows[0][0].startswith("Goulot · santé de la veille, semaine du 14 au 20 décembre")
+
+
+# --- the settings panel ------------------------------------------------------------------------------------
+def test_watch_health_route(client: TestClient, ctx: AppContext, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(health, "enabled", lambda sid: True)
+    now = datetime.fromtimestamp(ctx.clock.time(), UTC)
+    with ctx.db.transaction() as conn:
+        run(conn, "gdacs", 2, True, at=now)
+        run(conn, "opendart", 1, False, "SourceError: missing key", at=now)
+        conn.execute(CYCLE, ("c", (now - timedelta(hours=2)).isoformat(), 1))
+    login(client, ctx)
+    body = client.get("/api/watch/health").json()
+    assert body["verified"] is True and body["week"] == {"ok": 1, "total": 1}
+    assert [f["label"] for f in body["families"]] == ["Aléas naturels", "Registres officiels"]
+    (gdacs,) = body["families"][0]["sources"]
+    assert gdacs["id"] == "gdacs" and gdacs["state"] == "ok" and gdacs["name"] == load_sources()["gdacs"]["name"]
+    assert body["families"][1]["sources"][0]["state"] == "missing_key"
