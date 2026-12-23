@@ -132,6 +132,18 @@ def _hazard_details(conn: Any, event_id: str) -> dict[str, Any]:
     return json.loads(row[0]) if row else {}
 
 
+def _link_state(conn: Any, instrument_id: str) -> dict[str, Any]:
+    """What a price series holds, and why it is empty when it is: its first and last points, its unit, the customs
+    codes it was computed on (text of the code's own closed list, never of the source)."""
+    row = conn.execute("SELECT unit, params, last_point_at, last_status FROM instruments WHERE id = ?",
+                       (instrument_id,)).fetchone()
+    first = conn.execute("SELECT MIN(day), COUNT(*) FROM prices WHERE instrument_id = ?", (instrument_id,)).fetchone()
+    params = json.loads(row["params"] or "{}") if row else {}
+    return {"first_point": first[0], "points": int(first[1] or 0), "last_point": row["last_point_at"] if row else None,
+            "unit": row["unit"] if row else "", "status": row["last_status"] if row else "",
+            "computed_on": [str(x)[:120] for x in params.get("hs10_labels", [])][:6]}
+
+
 def link_reason(e: dict[str, Any], links: list[str], nodes: dict[str, dict[str, Any]], details: dict[str, Any]) -> str:
     """Why the event concerns the material, in a few words, computed from its links (never from the model)."""
     from goulot.chain.leadtimes import great_circle_km
@@ -257,7 +269,8 @@ def build_router(ctx: AppContext) -> APIRouter:
             margin_series = margin.for_material(conn, material_id)
             margin_trend = margin.trend(margin_series)
             series_links = [{"instrument_id": r["instrument_id"], "name": r["name"], "role": r["role"],
-                             "rank": r["rank"], "validated": bool(r["validated"]), "proposed_by": r["proposed_by"]}
+                             "rank": r["rank"], "validated": bool(r["validated"]), "proposed_by": r["proposed_by"],
+                             **_link_state(conn, r["instrument_id"])}
                             for r in prices.links(conn, material_id)]
             upcoming = [{"date": d["date"], "what": d["what"], "source": "chaîne"}
                         for d in store.load_chain(conn, material_id)["dates"]]

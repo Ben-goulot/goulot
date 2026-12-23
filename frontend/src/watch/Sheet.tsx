@@ -250,9 +250,17 @@ export function Sheet(props: {
         <ul className="plain">
           {data.links.map((l) => (
             <li key={`${l.instrument_id}-${l.role}`} className="row">
-              <span>{clip(l.name, 80)}</span>
+              <span>
+                {clip(l.name, 80)}
+                {l.computed_on.length > 0 && <span className="muted small"> · calculé sur {clip(l.computed_on.join(" ; "), 160)}</span>}
+              </span>
               <span className="muted">
-                {l.role === "factor" ? "facteur de marché" : RANK_LABEL[l.rank]} · {l.validated ? "validée" : "proposée, à valider"}
+                {l.role === "factor" ? "facteur de marché" : RANK_LABEL[l.rank]} · {l.validated ? "validée" : "proposée, à valider"} ·{" "}
+                {l.points > 0 && l.first_point ? (
+                  `${l.points} points depuis le ${l.first_point.slice(0, 10)}${l.unit ? `, ${l.unit}` : ""}`
+                ) : (
+                  <span className="warn">vide : {l.status || "pas encore demandée"}</span>
+                )}
               </span>
               {!l.validated && <button onClick={() => validate(l.instrument_id)}>Valider</button>}
             </li>
