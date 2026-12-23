@@ -29,7 +29,6 @@ official_domains:  # fiabilité 0,9
   - gov.my
   - go.th
   - go.id
-  - jodidata.org
 
 specialized_domains:  # fiabilité 0,7
   - globalenergymonitor.org
@@ -42,6 +41,7 @@ excluded_domains:  # jamais une source : payantes, ou licence sans usage commerc
   - acleddata.com
   - globalfishingwatch.org
   - opensanctions.org
+  - jodidata.org  # tous droits réservés
 
 batch_max_sites: 30
 wave_size: 12

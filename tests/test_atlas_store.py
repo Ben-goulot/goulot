@@ -145,7 +145,7 @@ def test_excluded_or_plain_http_source_refused(tmp_path: Path) -> None:
     db = atlas_db(tmp_path)
     with db.transaction() as conn:
         for url in ("https://www.icis.com/x", "https://ICIS.com./x", "http://www.epa.gov/x", "ftp://epa.gov/x",
-                    "https:///x"):
+                    "https:///x", "https://www.jodidata.org/x"):
             with pytest.raises(ValueError):
                 store.add_source(conn, url, "Test", "2026-12-23")
         assert conn.execute("SELECT COUNT(*) FROM atlas_sources").fetchone()[0] == 0
