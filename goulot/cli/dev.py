@@ -557,8 +557,9 @@ def cmd_dev(settings: Settings, args: argparse.Namespace) -> None:
             if "piste" in only:
                 for line in check_sources.candidate_probe(settings):
                     print(line)
-            for line in check_sources.registry_probe(settings):
-                print(line)
+            if "carte" not in only:  # the map's sources alone: the registries read the app's base and other sites
+                for line in check_sources.registry_probe(settings):
+                    print(line)
             print("Terminé. Copiez ce résultat à Claude.")
             return
         try:

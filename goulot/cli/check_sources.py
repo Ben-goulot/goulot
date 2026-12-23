@@ -18,13 +18,16 @@ import httpx2
 
 from goulot.net.allowlist import load_allowlist
 from goulot.net.client import build_client, fetch
-from goulot.net.transport import OutboundBlocked
+from goulot.net.transport import AllowlistTransport, OutboundBlocked
 from goulot.settings import REPO_ROOT, Settings
 
 SAMPLES = REPO_ROOT / ".samples"
 MAX_BYTES = 2 * 1024 * 1024
 # The USGS world table is about 3 MB: it gets the same cap as the reader of the cross-check (USGS_MAX_BYTES).
-LARGE_TARGETS = {"usgs_mcs_2026_csv": 16 * 1024 * 1024, "piste_nrc_annee": 16 * 1024 * 1024}
+# Three files of the map are large too: facility lists of Canada and Australia, and the EIA's data catalogue.
+LARGE_TARGETS = {"usgs_mcs_2026_csv": 16 * 1024 * 1024, "piste_nrc_annee": 16 * 1024 * 1024,
+                 "carte_inrp_positions": 40 * 1024 * 1024, "carte_npi_installations": 16 * 1024 * 1024,
+                 "carte_eia_atlas": 16 * 1024 * 1024}
 USGS_FILE = "https://www.sciencebase.gov/catalog/file/get/69837e43b66b01367d7ec7c7?f=__disk__"
 # gfex: disabled since 15 October; sciencebase: USGS MCS; the last three: official records, disabled until checked.
 EXTRA_HOSTS = ("www.gfex.com.cn", "www.sciencebase.gov", "www2.tceq.texas.gov", "www.presseportal.de",
@@ -175,6 +178,50 @@ def media_targets() -> list[tuple[str, str]]:
     return [(sid, str(s["url"])) for sid, s in load_sources().items() if s.get("family") == "media"]
 
 
+def map_targets() -> list[tuple[str, str]]:
+    """Candidate sources of the world map (23 December 2026): public addresses, no key, one test substance only
+    (acrylonitrile, a test CAS), read before any reader is written, all named « carte_… »."""
+    tri = "https://data.epa.gov/efservice/tri_reporting_form/tri_chem_id/0000107131/reporting_year/2024"
+    frs = "frs_public2/frs_rest_services.get_facilities?registry_id=110015778176&output=JSON"
+    arcgis = "https://air.discomap.eea.europa.eu/arcgis/rest/services/Air/IED_SiteMap/MapServer/0"
+    discodata = "https://discodata.eea.europa.eu/sql?query="
+    return [
+        ("carte_tri_activite", "https://data.epa.gov/efservice/tri_chem_activity/rows/0:2/JSON"),
+        ("carte_tri_formulaires", f"{tri}/JSON"),
+        ("carte_tri_fabricants", f"{tri}/tri_chem_activity/produce/1/JSON"),
+        ("carte_tri_fabricants_v2", "https://data.epa.gov/dmapservice/tri.tri_reporting_form/tri_chem_id/equals/"
+                                    "0000107131/and/reporting_year/equals/2024/join/tri.tri_chem_activity/1:300/json"),
+        ("carte_tri_installations", f"{tri}/tri_facility/JSON"),
+        ("carte_frs_site", f"https://ofmpub.epa.gov/{frs}"),
+        ("carte_frs_site_v2", f"https://frs-public.epa.gov/ords/{frs}"),
+        ("carte_inrp_positions", "https://data-donnees.az.ec.gc.ca/api/file?path=%2Fsubstances%2Fplansreports%2F"
+                                 "reporting-facilities-pollutant-release-and-transfer-data%2Fbulk-data-files-for-all-"
+                                 "years-releases-disposals-transfers-and-facility-locations%2F"
+                                 "NPRI-INRP_GeolocationsGeolocalisation_1993-present.csv"),
+        ("carte_inrp_notice", "https://open.canada.ca/data/api/action/package_show?"
+                              "id=40e01423-7728-429c-ac9d-2954385ccdfb"),
+        ("carte_ue_sites_champs", f"{arcgis}?f=json"),
+        ("carte_ue_sites_essai", f"{arcgis}/query?where=1%3D1&outFields=*&resultRecordCount=5&returnGeometry=true"
+                                 "&f=json"),
+        ("carte_ue_discodata_tables", f"{discodata}SELECT%20TABLE_SCHEMA%2C%20TABLE_NAME%20FROM%20%5BIED%5D."
+                                      "INFORMATION_SCHEMA.TABLES&p=1&nrOfHits=500"),
+        ("carte_ue_discodata_essai", f"{discodata}SELECT%20TOP%205%20%2A%20FROM%20%5BIED%5D.%5Blatest%5D."
+                                     "%5BSiteMap%5D&p=1&nrOfHits=5"),
+        ("carte_npi_installations", "https://data.gov.au/data/dataset/043f58e0-a188-4458-b61c-04e5b540aea4/resource/"
+                                    "f83cdee9-ebcb-4f24-941b-34bb2f0996cf/download/facilities.csv"),
+        ("carte_npi_notice", "https://data.gov.au/data/api/3/action/package_show?"
+                             "id=043f58e0-a188-4458-b61c-04e5b540aea4"),
+        ("carte_eia_raffineries", "https://services7.arcgis.com/FGr1D95XCGALKXqM/arcgis/rest/services/"
+                                  "Petroleum_Refineries_US_EIA/FeatureServer/22/query?where=1%3D1&outFields=*"
+                                  "&resultRecordCount=3&f=json"),
+        ("carte_eia_atlas", "https://atlas.eia.gov/api/feed/dcat-us/1.1.json"),
+        ("carte_eia_donnees_ouvertes", "https://www.eia.gov/opendata/bulk/manifest.txt"),
+        ("carte_agsi_liste", "https://agsi.gie.eu/api/about?show=listing"),
+        ("carte_acer_gnl", "https://aegis.acer.europa.eu/terminal/price_assessments"),
+        ("carte_acer_gnl_historique", "https://aegis.acer.europa.eu/terminal/price_assessments/historical_data"),
+    ]
+
+
 def redirect_target(client: httpx2.Client, url: str) -> str:
     """Where a source redirects to, when the client refused to follow (host outside the allowlist): only the first
     hop, on the allowed host, is asked; the address is shown as text, to be checked before it enters the config."""
@@ -187,12 +234,14 @@ def redirect_target(client: httpx2.Client, url: str) -> str:
 
 
 def run(settings: Settings, today: date | None = None, only: str | None = None) -> list[dict[str, object]]:
-    media = media_targets()
-    hosts = (*EXTRA_HOSTS, *sorted({str(urlsplit(url).hostname) for _, url in media}))
-    client = build_client(load_allowlist(settings.config_dir, hosts))
+    others = [*media_targets(), *map_targets()]  # their hosts are opened here only, never to the watch
+    hosts = (*EXTRA_HOSTS, *sorted({str(urlsplit(url).hostname) for _, url in others}))
+    allowlist = load_allowlist(settings.config_dir, hosts)
+    # The transport has its own cap: raised to the largest target, `fetch` keeps the limit of each one.
+    client = build_client(allowlist, transport=AllowlistTransport(allowlist, max_bytes=max(LARGE_TARGETS.values())))
     SAMPLES.mkdir(exist_ok=True)
     report: list[dict[str, object]] = []
-    wanted = [(n, u) for n, u in [*targets(today or date.today()), *media] if not only or only in n]
+    wanted = [(n, u) for n, u in [*targets(today or date.today()), *others] if not only or only in n]
     for name, url in wanted:
         started = time.monotonic()
         entry: dict[str, object] = {"name": name, "url": url}
