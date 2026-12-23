@@ -22,7 +22,9 @@ from goulot.net.client import fetch, post_json
 
 Point = tuple[date, float]
 
-EIA_ROUTES = {"RBRTE": "petroleum/pri/spt", "RWTC": "petroleum/pri/spt", "RNGWHHD": "natural-gas/pri/fut"}
+EIA_ROUTES = {"RBRTE": "petroleum/pri/spt", "RWTC": "petroleum/pri/spt", "RNGWHHD": "natural-gas/pri/fut",
+              "EER_EPLLPA_PF4_Y44MB_DPG": "petroleum/pri/spt",  # propane, Mont Belvieu
+              "EER_EPD2DXL0_PF4_Y35NY_DPG": "petroleum/pri/spt"}  # diesel, New York
 EIA = "https://api.eia.gov/v2/{route}/data/"
 # The EIA's firewall answers 403 « Access Denied » to requests signed "Goulot/…", once its gateway has accepted the key
 # (tried from the Mac on 24 December 2026). The key says who is asking, and the library's own name is no disguise.

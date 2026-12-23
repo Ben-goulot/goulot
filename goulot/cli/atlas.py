@@ -4,17 +4,22 @@ the app's base, so the working copy may run them once Goulot is installed."""
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from datetime import UTC, datetime
 
 from goulot.atlas import export as atlas_export
+from goulot.atlas import series as atlas_series
 from goulot.atlas import store
 from goulot.atlas.products import load_products
 from goulot.net.allowlist import load_allowlist
 from goulot.net.client import build_client
+from goulot.security.secrets import get_secret
 from goulot.settings import Settings
 
-SITE_STATES = (("pending", "à contrôler"), ("ok", "validés"), ("failed", "en échec"))
+# (state, label for one site, label for several)
+SITE_STATES = (("pending", "à contrôler", "à contrôler"), ("ok", "validé", "validés"),
+               ("failed", "en échec", "en échec"))
 
 
 def _count(n: int, word: str) -> str:
@@ -51,8 +56,10 @@ def _status(settings: Settings) -> None:
     with store.open_db(settings).connect() as conn:
         products = conn.execute("SELECT COUNT(*) FROM atlas_products").fetchone()[0]
         sources = conn.execute("SELECT COUNT(*) FROM atlas_sources").fetchone()[0]
-        states = dict(conn.execute("SELECT check_state, COUNT(*) FROM atlas_sites GROUP BY check_state").fetchall())
-    sites = ", ".join(f"{states.get(state, 0)} {label}" for state, label in SITE_STATES)
+        states = dict(conn.execute("SELECT check_state, COUNT(*) FROM atlas_sites WHERE merged_into IS NULL "
+                                   "GROUP BY check_state").fetchall())
+    counts = [(states.get(state, 0), one, several) for state, one, several in SITE_STATES]
+    sites = ", ".join(f"{n} {several if n > 1 else one}" for n, one, several in counts)
     print(f"Produits : {products}\nSites : {sites}\nSources : {sources}\nPart placée : inconnue")
 
 
@@ -66,7 +73,40 @@ def _export(settings: Settings) -> None:
           f"{_count(manifest.sources, 'source')}.")
 
 
-ACTIONS = {"sync-products": _sync_products, "status": _status, "export": _export}
+def _dates(check: atlas_series.SeriesCheck) -> str:
+    if check.last_date is None:
+        return "dates inconnues"
+    if check.first_date is None:
+        return f"jusqu'au {check.last_date:%d/%m/%Y}"
+    return f"du {check.first_date:%d/%m/%Y} au {check.last_date:%d/%m/%Y}"
+
+
+def _check_series(settings: Settings) -> None:
+    db = store.open_db(settings)
+    with db.connect() as conn:
+        names = {r["key"]: json.loads(r["names_json"]) for r in
+                 conn.execute("SELECT key, names_json FROM atlas_products ORDER BY key")}
+    if not names:
+        sys.exit("La carte ne contient aucun produit. Lancez d'abord « ./bin/goulot atlas sync-products ».")
+    client = build_client(load_allowlist(settings.config_dir))
+    try:
+        checks = atlas_series.check_series(db, client, get_secret, datetime.now(UTC),
+                                           lambda line: print(line, flush=True))
+    finally:
+        client.close()
+    readable = sum(c.status == atlas_series.OK for c in checks)
+    waiting = sum(c.status in (atlas_series.NOT_WIRED, atlas_series.FORMAT) for c in checks)
+    print(f"\nSéries : {_count(readable, 'lisible')}, {waiting} à brancher, "
+          f"{len(checks) - readable - waiting} sans donnée.")
+    for key, product_names in names.items():
+        mine = sorted((c for c in checks if c.product_key == key), key=lambda c: (c.rank, c.source, c.series))
+        if mine:
+            print(product_names.get("fr", key))
+        for c in mine:
+            print(f"  rang {c.rank} · {c.source} · {c.series} · {c.status} · {_dates(c)}")
+
+
+ACTIONS = {"sync-products": _sync_products, "status": _status, "export": _export, "check-series": _check_series}
 
 
 def cmd_atlas(settings: Settings, args: argparse.Namespace) -> None:

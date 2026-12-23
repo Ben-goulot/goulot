@@ -42,7 +42,7 @@ def test_unit_synonyms() -> None:
 def test_ambiguous_units_are_never_guessed() -> None:  # metric or million tonnes; thousand or million barrels
     assert all(parse_unit(text) is None for text in ("MTPA", "MT/y", "mt/y", "mb/d", "Mb/d"))
     assert all(parse_unit(text) is None for text in ("Mtpa", "MT/an", "mt/a", "MB/D", "mb/j", "tons per year", ""))
-    assert all(parse_unit(text) is None for text in ("tpd", "tpy", "Mm3/d", "Mm³/an", "Mlb/y", "Mcf/d",
+    assert all(parse_unit(text) is None for text in ("tpd", "tpy", "ktpy", "Mm3/d", "Mm³/an", "Mlb/y", "Mcf/d",
                                                      "tons per day"))
 
 

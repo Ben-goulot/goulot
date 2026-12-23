@@ -44,6 +44,13 @@ def test_fixture_list_loads() -> None:
     assert products["ammonia"].form_factors == {"contained_n": 1.216}
 
 
+def test_load_products_refuses_a_file_not_in_utf8(tmp_path: Path) -> None:
+    path = tmp_path / "produits.yaml"
+    path.write_bytes("products: []  # méthanol".encode("latin-1"))
+    with pytest.raises(ValueError, match=r"Liste des produits illisible \(elle n'est pas en UTF-8\) : "):
+        load_products(path)
+
+
 def test_load_products_refuses_duplicate_key_or_cas(tmp_path: Path) -> None:
     for field, value in (("key", "ammonia"), ("cas", "7664-41-7")):
         path = changed(tmp_path, lambda p, field=field, value=value: p.update({field: value}))

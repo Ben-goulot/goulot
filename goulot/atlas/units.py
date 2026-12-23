@@ -26,7 +26,7 @@ FORMS = ("", "contained_n", "p2o5", "h3po4", "contained_li", "lce", "solution_50
 
 # Spellings, compared in lower case after NFKC (« m³ » reads « m3 »): a quantity followed by a period, or a whole
 # compact abbreviation. « mt », « mb », « mlb », « mcf » and « Mm3 » are absent on purpose: they have two meanings, as
-# do « tpd » and « tpy » (short tons in US permits).
+# do « tpd », « tpy » and « ktpy » (short tons in US permits).
 _QUANTITIES = {
     "t": ("t", "tonne", "tonnes", "metric ton", "metric tons", "metric tonne", "metric tonnes", "tonne métrique",
           "tonnes métriques", "吨", "トン", "톤"),
@@ -57,7 +57,7 @@ _PERIODS = {
     "d": ("/d", "/day", "/j", "/jour", " per day", " a day", " par jour", "/日", "/天", "每日", "每天", "/일"),
 }
 _COMPACT = {
-    "t/y": ("tpa",), "kt/y": ("kta", "ktpa", "ktpy"), "Mt/y": ("mmtpa",), "kt/d": ("ktpd",),
+    "t/y": ("tpa",), "kt/y": ("kta", "ktpa"), "Mt/y": ("mmtpa",), "kt/d": ("ktpd",),
     "b/d": ("bpd",), "kb/d": ("kbd", "kbpd"), "MMb/d": ("mmbd", "mmbpd"), "bcf/d": ("bcfd",),
     "MMcf/d": ("mmcfd", "mmscfd"), "TWh": ("twh", "terawatt-hours", "térawattheures", "太瓦时"),
     "GWh": ("gwh", "gigawatt-hours", "gigawattheures", "吉瓦时"),

@@ -328,3 +328,19 @@ def test_workcopy_runs_map_commands_once_installed(commands: Settings, capsys: p
     assert "4 ajoutés" in capsys.readouterr().out
     with pytest.raises(SystemExit, match=r"Goulot est installé.*« \./bin/goulot atlas »"):
         cli.main(["doctor"])
+
+
+def test_status_leaves_merged_sites_out(commands: Settings, capsys: pytest.CaptureFixture[str]) -> None:
+    cli.main(["atlas", "sync-products"])
+    db = store.open_db(commands)
+    with db.transaction() as conn:
+        kept, twin, other = (add_test_site(conn, name=name) for name in ("A", "A bis", "B"))
+        conn.execute("UPDATE atlas_sites SET check_state = 'ok' WHERE id IN (?, ?)", (kept, twin))
+        conn.execute("UPDATE atlas_sites SET merged_into = ? WHERE id = ?", (kept, twin))
+    capsys.readouterr()
+    cli.main(["atlas", "status"])
+    assert "Sites : 1 à contrôler, 1 validé, 0 en échec" in capsys.readouterr().out
+    with db.transaction() as conn:
+        conn.execute("UPDATE atlas_sites SET check_state = 'ok' WHERE id = ?", (other,))
+    cli.main(["atlas", "status"])
+    assert "Sites : 0 à contrôler, 2 validés, 0 en échec" in capsys.readouterr().out

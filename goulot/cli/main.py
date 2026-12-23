@@ -431,6 +431,7 @@ def build_parser() -> argparse.ArgumentParser:
     asub.add_parser("status", help="produits, sites et sources de la carte")
     asub.add_parser("sync-products", help="lit la liste des produits et complète leurs noms par Wikidata")
     asub.add_parser("export", help="écrit la carte contrôlée dans le dossier privé")
+    asub.add_parser("check-series", help="vérifie quelles séries de prix de la liste répondent (dans votre Terminal)")
     dev = sub.add_parser("dev", help="commandes de développement (dans votre Terminal)")
     dsub = dev.add_subparsers(dest="dev_action", required=True)
     rec = dsub.add_parser("record", help="reconstruction réelle d'un CAS de test, réponses IA enregistrées")

@@ -93,6 +93,8 @@ def load_products(path: Path) -> list[AtlasProduct]:
         data = yaml.safe_load(path.read_text(encoding="utf-8"))
     except OSError:
         raise ValueError(f"Liste des produits introuvable : {path}") from None
+    except UnicodeDecodeError:
+        raise ValueError(f"Liste des produits illisible (elle n'est pas en UTF-8) : {path}") from None
     except yaml.MarkedYAMLError as exc:
         line = f", ligne {exc.problem_mark.line + 1}" if exc.problem_mark else ""
         raise ValueError(f"Liste des produits illisible (YAML){line} : {path}") from None
