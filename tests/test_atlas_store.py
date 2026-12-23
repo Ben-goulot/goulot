@@ -10,6 +10,7 @@ from pathlib import Path
 
 import httpx2
 import pytest
+import yaml
 
 from goulot.atlas import store
 from goulot.cli import atlas as atlas_cli
@@ -85,8 +86,8 @@ def test_sourced_rows_are_recorded(tmp_path: Path) -> None:
     with db.transaction() as conn:
         site_id = add_test_site(conn, name="A")
         add_test_capacity(conn, site_id, 100, "kt/y")
-        source = store.add_source(conn, "https://www.epa.gov/x", "Other", "2026-01-01")
-        assert source == store.add_source(conn, "https://www.epa.gov/x", "Test", "2026-12-23")  # one row per address
+        source = store.add_source(conn, "https://www.epa.gov/x", "Other", "2026-12-23")
+        assert source == conn.execute("SELECT id FROM atlas_sources").fetchone()[0]  # one row per address and day
         store.add_world_total(conn, "methanol", 2025, 1.0, "Mt/y", "", "capacity", source)
         batch = conn.execute("SELECT batch_id FROM atlas_sites").fetchone()[0]
         store.add_line(conn, store.LineIn(kind="gas_pipeline", name="L", status="operating", source_id=source),
@@ -145,10 +146,51 @@ def test_excluded_or_plain_http_source_refused(tmp_path: Path) -> None:
     db = atlas_db(tmp_path)
     with db.transaction() as conn:
         for url in ("https://www.icis.com/x", "https://ICIS.com./x", "http://www.epa.gov/x", "ftp://epa.gov/x",
-                    "https:///x", "https://www.jodidata.org/x"):
+                    "https:///x", "https://www.jodidata.org/x", "https://eogdata.mines.edu/products/vnf/",
+                    "https://comtradeapi.un.org/data/v1/get/C/A/HS"):
             with pytest.raises(ValueError):
                 store.add_source(conn, url, "Test", "2026-12-23")
         assert conn.execute("SELECT COUNT(*) FROM atlas_sources").fetchone()[0] == 0
+
+
+def test_source_read_again_keeps_both_dates(tmp_path: Path) -> None:
+    db = atlas_db(tmp_path)
+    with db.transaction() as conn:
+        first = store.add_source(conn, "https://www.epa.gov/x", "EPA", "2026-01-05")
+        later = store.add_source(conn, "https://www.epa.gov/x", "EPA", "2026-12-23")
+        assert first != later
+        assert first == store.add_source(conn, "https://www.epa.gov/x", "EPA", "2026-01-05")
+        dates = [r[0] for r in conn.execute("SELECT read_on FROM atlas_sources ORDER BY id")]
+    assert dates == ["2026-01-05", "2026-12-23"]
+
+
+@pytest.mark.parametrize("statement", [
+    "INSERT INTO atlas_world_totals VALUES ('methanol', 2025, 1, 'Mt/y', '', 'planned', 1, 'now')",
+    "UPDATE atlas_batches SET zone = 'mars'",
+])
+def test_world_total_basis_and_batch_zone_are_closed_lists(tmp_path: Path, statement: str) -> None:
+    db = atlas_db(tmp_path)
+    with db.transaction() as conn:
+        add_test_site(conn, name="A")
+        conn.execute("UPDATE atlas_batches SET zone = NULL")  # a batch of no single zone
+        with pytest.raises(sqlite3.IntegrityError, match="CHECK"):
+            conn.execute(statement)
+
+
+def test_sync_names_products_gone_from_the_list(commands: Settings, capsys: pytest.CaptureFixture[str]) -> None:
+    cli.main(["atlas", "sync-products"])
+    assert "Plus dans la liste" not in capsys.readouterr().out
+    db = store.open_db(commands)
+    with db.transaction() as conn:
+        result = store.sync_products(conn, fixture_products()[:2], NOW)
+        assert result == store.SyncResult(0, 0, 2, ("caustic_soda", "crude_oil"))
+        assert conn.execute("SELECT COUNT(*) FROM atlas_products").fetchone()[0] == 4  # nothing is deleted
+    path = commands.atlas_dir / "produits.yaml"
+    listed = yaml.safe_load(path.read_text(encoding="utf-8"))
+    listed["products"] = listed["products"][:2]
+    path.write_text(yaml.safe_dump(listed, allow_unicode=True), encoding="utf-8")
+    cli.main(["atlas", "sync-products"])
+    assert "Plus dans la liste, gardés dans la carte : caustic_soda, crude_oil." in capsys.readouterr().out
 
 
 def test_map_reliabilities_do_not_change_the_watch() -> None:
@@ -165,7 +207,8 @@ def test_sync_products_is_idempotent(tmp_path: Path) -> None:
         assert store.sync_products(conn, products, NOW) == store.SyncResult(0, 0, len(products))
         conn.execute("UPDATE atlas_series SET last_status = 'ok' WHERE source = 'czce'")
         methanol = replace(products[0], priority=1, series=products[0].series[:1])
-        assert store.sync_products(conn, [methanol], NOW) == store.SyncResult(0, 1, 0)
+        others = ("ammonia", "caustic_soda", "crude_oil")
+        assert store.sync_products(conn, [methanol], NOW) == store.SyncResult(0, 1, 0, others)
         rows = conn.execute("SELECT source, last_status FROM atlas_series WHERE product_key = 'methanol'").fetchall()
         assert [tuple(r) for r in rows] == [("czce", "ok")]  # the removed series goes, the checked one is kept
         assert conn.execute("SELECT COUNT(*) FROM atlas_products").fetchone()[0] == len(products)

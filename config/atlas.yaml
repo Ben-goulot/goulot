@@ -42,6 +42,12 @@ excluded_domains:  # jamais une source : payantes, ou licence sans usage commerc
   - globalfishingwatch.org
   - opensanctions.org
   - jodidata.org  # tous droits réservés
+  - eogdata.mines.edu  # VIIRS Nightfire : licence sans usage commercial
+  # UN Comtrade : redistribution et usage commercial interdits sans autorisation écrite.
+  - comtrade.un.org
+  - comtradeapi.un.org
+  - comtradeplus.un.org
+  - wits.worldbank.org
 
 batch_max_sites: 30
 wave_size: 12

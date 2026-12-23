@@ -135,6 +135,15 @@ def test_export_refuses_a_document_outside_the_format(tmp_path: Path) -> None:
     assert not (tmp_path / "out" / "carte.json").exists()
 
 
+def test_infinite_value_stops_the_export(tmp_path: Path) -> None:
+    db = filled(tmp_path)
+    with db.transaction() as conn:
+        conn.execute("UPDATE atlas_capacities SET value = 9e999")
+    with db.connect() as conn, pytest.raises(ValueError, match="infinie"):
+        atlas_export.export(conn, tmp_path / "out", NOW)
+    assert not (tmp_path / "out").exists()
+
+
 def test_load_export_rejects_tampered_file(tmp_path: Path) -> None:
     out = tmp_path / "out"
     exported(filled(tmp_path), out)

@@ -631,6 +631,13 @@ def cmd_export(settings: Settings, args: argparse.Namespace) -> None:
           "et son PDF, se font dans l'écran Conformité, coffre ouvert.")
 
 
+def cmd_atlas(settings: Settings, args: argparse.Namespace) -> None:
+    # Imported here only: a broken map must never stop `doctor` or `update` (CLAUDE.md, rule 9).
+    from goulot.cli.atlas import cmd_atlas as run
+
+    run(settings, args)
+
+
 def cmd_dev(settings: Settings, args: argparse.Namespace) -> None:
     if args.dev_action in ("keygen", "release", "bootstrap"):
         from goulot.cli import updates
@@ -656,7 +663,6 @@ def main(argv: list[str] | None = None) -> None:
         settings = load_settings()
     except BindError as exc:
         sys.exit(str(exc))
-    from goulot.cli.atlas import cmd_atlas
     from goulot.cli.updates import cmd_db, cmd_update, is_workcopy
     from goulot.updater.state import Layout
 

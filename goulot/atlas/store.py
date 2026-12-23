@@ -41,6 +41,7 @@ class SyncResult:
     added: int
     updated: int
     unchanged: int
+    missing: tuple[str, ...] = ()  # keys of the base that are no longer in the list: kept, never deleted
 
 
 @dataclass(frozen=True)
@@ -207,7 +208,9 @@ def sync_products(conn: Connection, products: Sequence[AtlasProduct], now: datet
             updated += 1
         else:
             unchanged += 1
-    return SyncResult(added, updated, unchanged)
+    listed = {product.key for product in products}
+    stored = [r[0] for r in conn.execute("SELECT key FROM atlas_products ORDER BY key")]
+    return SyncResult(added, updated, unchanged, tuple(key for key in stored if key not in listed))
 
 
 def complete_names(client: httpx2.Client, cas: str, names: dict[str, str]) -> dict[str, str] | None:
@@ -241,14 +244,14 @@ def fill_names(db: Database, client: httpx2.Client) -> list[str]:
 
 # --- sources, batches and values ----------------------------------------------------------------------------
 def add_source(conn: Connection, url: str, publisher: str, read_on: str) -> int:
-    """One row per address; the first reading of it is kept."""
+    """One row per address and day of reading."""
     parts = urlsplit(url)
     host = normalize_host(parts.hostname or "")
     if parts.scheme != "https" or not host:
         raise ValueError(f"Source refusée, adresse non https : {url}")
     if any(host == d or host.endswith("." + d) for d in atlas_config()["excluded_domains"]):
         raise ValueError(f"Source refusée, domaine exclu : {host}")
-    row = conn.execute("SELECT id FROM atlas_sources WHERE url = ?", (url,)).fetchone()
+    row = conn.execute("SELECT id FROM atlas_sources WHERE url = ? AND read_on = ?", (url, read_on)).fetchone()
     if row:
         return int(row[0])
     return _insert(conn, "atlas_sources", {"url": url, "publisher": publisher, "reliability": source_reliability(url),

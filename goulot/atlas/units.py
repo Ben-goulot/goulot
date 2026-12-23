@@ -3,6 +3,7 @@ another dimension, or a form without a fixed factor."""
 
 from __future__ import annotations
 
+import re
 import unicodedata
 from collections.abc import Mapping
 
@@ -11,39 +12,55 @@ CANONICAL_UNITS = ("t/y", "b/d", "Mt/y", "bcm/y", "TWh")
 # unit: (dimension, size in the dimension's base unit). A conversion only exists within a dimension.
 UNITS: dict[str, tuple[str, float]] = {
     "t/y": ("mass", 1), "kt/y": ("mass", 1_000), "10kt/y": ("mass", 10_000), "Mt/y": ("mass", 1_000_000),
-    "t/d": ("mass", 365), "kt/d": ("mass", 365_000), "lb/y": ("mass", 0.00045359237), "st/y": ("mass", 0.90718474),
-    "b/d": ("oil", 1), "kb/d": ("oil", 1_000), "MMb/d": ("oil", 1_000_000),
-    "bcm/y": ("gas", 1), "mcm/d": ("gas", 0.365), "bcf/d": ("gas", 10.3356),
+    "t/d": ("mass", 365), "kt/d": ("mass", 365_000),
+    "lb/y": ("mass", 0.00045359237), "MMlb/y": ("mass", 453.59237), "Blb/y": ("mass", 453_592.37),
+    "st/y": ("mass", 0.90718474), "st/d": ("mass", 0.90718474 * 365),
+    "b/d": ("oil", 1), "kb/d": ("oil", 1_000), "10kb/d": ("oil", 10_000), "MMb/d": ("oil", 1_000_000),
+    "bcm/y": ("gas", 1), "100mcm/y": ("gas", 0.1), "mcm/d": ("gas", 0.365), "10kcm/d": ("gas", 0.00365),
+    "bcf/d": ("gas", 10.3356), "MMcf/d": ("gas", 0.0103356),
     "TWh": ("energy", 1), "GWh": ("energy", 0.001),
 }
 
 FORMS = ("", "contained_n", "p2o5", "h3po4", "contained_li", "lce", "solution_50", "solution_32", "mixed_xylenes",
          "other")
 
-# Spellings, compared in lower case: a quantity followed by a period, or a whole compact abbreviation. « mt » and
-# « mb » are absent on purpose: metric or million tonnes, thousand or million barrels.
+# Spellings, compared in lower case after NFKC (« m³ » reads « m3 »): a quantity followed by a period, or a whole
+# compact abbreviation. « mt », « mb », « mlb », « mcf » and « Mm3 » are absent on purpose: they have two meanings, as
+# do « tpd » and « tpy » (short tons in US permits).
 _QUANTITIES = {
-    "t": ("t", "tonne", "tonnes", "metric ton", "metric tons", "metric tonne", "metric tonnes", "吨"),
-    "kt": ("kt", "thousand tonnes", "thousand metric tons", "thousand metric tonnes", "milliers de tonnes", "千吨"),
-    "10kt": ("10kt", "万吨"),
-    "Mt": ("million tonnes", "million metric tons", "million metric tonnes", "millions de tonnes", "百万吨"),
-    "lb": ("lb", "lbs", "pounds"),
-    "st": ("st", "short ton", "short tons"),
-    "b": ("b", "bbl", "barrel", "barrels", "baril", "barils", "桶"),
+    "t": ("t", "tonne", "tonnes", "metric ton", "metric tons", "metric tonne", "metric tonnes", "tonne métrique",
+          "tonnes métriques", "吨", "トン", "톤"),
+    "kt": ("kt", "kilotonne", "kilotonnes", "thousand tonnes", "thousand metric tons", "thousand metric tonnes",
+           "milliers de tonnes", "千吨", "千トン", "천톤"),
+    "10kt": ("10kt", "万吨", "万t", "万トン", "만톤"),
+    "Mt": ("million tonnes", "million metric tons", "million metric tonnes", "millions de tonnes", "百万吨",
+           "百万トン", "백만톤"),
+    "lb": ("lb", "lbs", "pounds", "livres"),
+    "MMlb": ("mmlb", "mm lbs", "million pounds", "millions de livres"),
+    "Blb": ("blb", "billion pounds", "milliards de livres"),
+    "st": ("st", "short ton", "short tons", "tonne courte", "tonnes courtes"),
+    "b": ("b", "bbl", "barrel", "barrels", "baril", "barils", "桶", "バレル", "배럴"),
     "kb": ("kb", "kbbl", "thousand barrels", "milliers de barils", "千桶"),
+    "10kb": ("10kb", "万桶", "万バレル", "만배럴"),
     "MMb": ("mmb", "mmbbl", "million barrels", "millions de barils", "百万桶"),
-    "bcm": ("bcm", "billion cubic metres", "billion cubic meters", "milliards de m3"),
-    "mcm": ("mcm", "million cubic metres", "million cubic meters", "millions de m3"),
-    "bcf": ("bcf", "billion cubic feet"),
+    "bcm": ("bcm", "gm3", "billion cubic metres", "billion cubic meters", "milliards de mètres cubes",
+            "milliards de m3", "十亿立方米"),
+    "100mcm": ("100mcm", "亿立方米", "亿方", "亿m3"),
+    "mcm": ("mcm", "million cubic metres", "million cubic meters", "millions de mètres cubes", "millions de m3",
+            "百万立方米"),
+    "10kcm": ("10kcm", "万立方米", "万方", "万m3"),
+    "bcf": ("bcf", "billion cubic feet", "milliards de pieds cubes"),
+    "MMcf": ("mmcf", "mmscf", "million cubic feet", "millions de pieds cubes"),
 }
 _PERIODS = {
-    "y": ("/y", "/yr", "/year", "/a", "/an", " per year", " per annum", " a year", " par an", "/年", "每年"),
-    "d": ("/d", "/day", "/j", " per day", " a day", " par jour", "/日", "/天", "每日", "每天"),
+    "y": ("/y", "/yr", "/year", "/a", "/an", " per year", " per annum", " a year", " par an", "/年", "每年", "/년"),
+    "d": ("/d", "/day", "/j", "/jour", " per day", " a day", " par jour", "/日", "/天", "每日", "每天", "/일"),
 }
 _COMPACT = {
-    "t/y": ("tpa", "tpy"), "kt/y": ("kta", "ktpa", "ktpy"), "Mt/y": ("mmtpa",), "t/d": ("tpd",), "kt/d": ("ktpd",),
-    "b/d": ("bpd",), "kb/d": ("kbd", "kbpd"), "MMb/d": ("mmbd", "mmbpd"), "bcf/d": ("bcfd",), "TWh": ("twh",),
-    "GWh": ("gwh",),
+    "t/y": ("tpa",), "kt/y": ("kta", "ktpa", "ktpy"), "Mt/y": ("mmtpa",), "kt/d": ("ktpd",),
+    "b/d": ("bpd",), "kb/d": ("kbd", "kbpd"), "MMb/d": ("mmbd", "mmbpd"), "bcf/d": ("bcfd",),
+    "MMcf/d": ("mmcfd", "mmscfd"), "TWh": ("twh", "terawatt-hours", "térawattheures", "太瓦时"),
+    "GWh": ("gwh", "gigawatt-hours", "gigawattheures", "吉瓦时"),
 }
 
 
@@ -63,6 +80,7 @@ _SPELLINGS = _spellings()
 def parse_unit(text: str) -> str | None:
     """The unit of `UNITS` written in `text`, or None when it is unknown or has two meanings."""
     written = " ".join(unicodedata.normalize("NFKC", text).split())
+    written = re.sub(r" ?/ ?", "/", written)
     if written.startswith(("Mt/", "Mt ")):  # the only case that matters: « MT » and « mt » may be metric tonnes
         written = "million tonnes" + written[2:]
     return _SPELLINGS.get(written.lower())

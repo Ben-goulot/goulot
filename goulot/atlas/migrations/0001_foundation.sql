@@ -40,7 +40,8 @@ CREATE TABLE atlas_batches (
     kind TEXT NOT NULL CHECK (kind IN ('registry', 'research', 'manual', 'energy')),
     origin TEXT NOT NULL CHECK (origin IN ('registry', 'session', 'file')),
     product_key TEXT REFERENCES atlas_products(key),
-    zone TEXT,
+    zone TEXT  -- NULL: not one zone's batch
+        CHECK (zone IN ('china', 'asia_other', 'middle_east', 'europe', 'americas', 'rest_of_world')),
     report_sha256 TEXT,
     review_state TEXT NOT NULL DEFAULT 'new' CHECK (review_state IN ('new', 'reviewed', 'rereview')),
     recorded_at TEXT NOT NULL
@@ -48,11 +49,12 @@ CREATE TABLE atlas_batches (
 
 CREATE TABLE atlas_sources (
     id INTEGER PRIMARY KEY,
-    url TEXT NOT NULL UNIQUE,
+    url TEXT NOT NULL,
     publisher TEXT NOT NULL,
     reliability REAL NOT NULL,
     read_on TEXT NOT NULL,
-    recorded_at TEXT NOT NULL
+    recorded_at TEXT NOT NULL,
+    UNIQUE (url, read_on)  -- a page read again later is a new source: an earlier value keeps its own date
 );
 
 CREATE TABLE atlas_inputs (
@@ -148,7 +150,7 @@ CREATE TABLE atlas_world_totals (
     value REAL NOT NULL,
     unit TEXT NOT NULL,
     form TEXT NOT NULL DEFAULT '',
-    basis TEXT NOT NULL,
+    basis TEXT NOT NULL CHECK (basis IN ('capacity', 'production', 'intake', 'storage')),
     source_id INTEGER NOT NULL REFERENCES atlas_sources(id),
     recorded_at TEXT NOT NULL
 );

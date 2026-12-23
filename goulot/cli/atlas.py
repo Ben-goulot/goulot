@@ -35,6 +35,8 @@ def _sync_products(settings: Settings) -> None:
         result = store.sync_products(conn, products, datetime.now(UTC))
     print(f"Produits : {_count(result.added, 'ajouté')}, {_count(result.updated, 'modifié')}, "
           f"{_count(result.unchanged, 'inchangé')}")
+    if result.missing:
+        print(f"Plus dans la liste, gardés dans la carte : {', '.join(result.missing)}.")
     client = build_client(load_allowlist(settings.config_dir))
     try:
         unanswered = store.fill_names(db, client)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -10,6 +11,7 @@ import pytest
 from goulot.cli import main as cli
 from goulot.db.connection import Database, get_setting, set_setting
 from goulot.security.secrets import get_secret, set_secret
+from goulot.settings import Settings
 
 TOKEN = "123456789:AAFakeTelegramTokenForTestsOnly_abcdefghij"
 
@@ -120,3 +122,13 @@ def test_setup_does_not_blame_the_key_for_a_refused_request(monkeypatch: pytest.
     cli._test_price_key(Settings(), "eia", "FAKE" + "k" * 36)
     out = capsys.readouterr().out
     assert "la clé n'est pas en cause" in out and "Access Denied" in out and "refusée ou inactive" not in out
+
+
+def test_other_commands_run_without_the_map(settings: Settings, monkeypatch: pytest.MonkeyPatch,
+                                            capsys: pytest.CaptureFixture[str]) -> None:
+    """An import error in the world map must never break the app's own commands."""
+    Database(settings.db_path).migrate()
+    monkeypatch.setattr(cli, "load_settings", lambda: settings)
+    monkeypatch.setitem(sys.modules, "goulot.cli.atlas", None)  # importing it now raises ImportError
+    cli.main(["backup"])
+    assert "Sauvegarde écrite" in capsys.readouterr().out

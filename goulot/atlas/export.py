@@ -109,7 +109,12 @@ def _write(path: Path, content: bytes) -> None:
 def export(conn: Connection, out_dir: Path, now: datetime) -> Manifest:
     document = _document(conn)
     _check_format(document)
-    content = (json.dumps(document, ensure_ascii=False, sort_keys=True, indent=1) + "\n").encode("utf-8")
+    try:
+        text = json.dumps(document, ensure_ascii=False, sort_keys=True, indent=1, allow_nan=False)
+    except ValueError:
+        raise ValueError("Export de la carte refusé : une valeur est infinie ou n'est pas un nombre. Rien n'est "
+                         "écrit.") from None
+    content = (text + "\n").encode("utf-8")
     manifest = Manifest(format=EXPORT_FORMAT, sha256=hashlib.sha256(content).hexdigest(),
                         products=len(document["products"]), sites=len(document["sites"]),
                         sources=len(document["sources"]),
