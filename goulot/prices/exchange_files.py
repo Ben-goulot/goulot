@@ -26,7 +26,10 @@ log = logging.getLogger("goulot.prices.exchanges")
 
 MAX_BYTES = 2 * 1024 * 1024
 MAX_DAYS_PER_RUN = 40  # the history fills in over a few days of cycles, politely
-HISTORY_DAYS = 3 * 365
+# Ten years, so that several crises can be measured (three years until December 2026). Both exchanges serve the same
+# file format back to the end of 2015 (checked from the Mac on 23 December 2026; Zhengzhou answers 404 before).
+HISTORY_START = date(2016, 1, 1)
+UNREADABLE_MARGIN = 30  # days a site may never serve in a readable form: they do not keep the filling mode on
 
 
 class UnreadableFile(ValueError):
@@ -90,7 +93,7 @@ def ensure_instruments(conn: sqlite3.Connection, ex: Exchange) -> None:
 def collect(db: Database, client: httpx2.Client, ex: Exchange, today: date, *, start: date | None = None,
             max_days: int = MAX_DAYS_PER_RUN) -> int:
     """Read the weekdays not read yet, newest first, back to `start`. Returns prices written."""
-    start = start or today - timedelta(days=HISTORY_DAYS)
+    start = start or HISTORY_START
     with db.transaction() as conn:
         ensure_instruments(conn, ex)
         known = {r[0] for r in conn.execute("SELECT day FROM exchange_days WHERE source = ?", (ex.source,))}
@@ -124,3 +127,11 @@ def collect(db: Database, client: httpx2.Client, ex: Exchange, today: date, *, s
 def days_read(db: Database, ex: Exchange) -> int:
     with db.connect() as conn:
         return int(conn.execute("SELECT COUNT(*) FROM exchange_days WHERE source = ?", (ex.source,)).fetchone()[0])
+
+
+def filling(db: Database, ex: Exchange, today: date) -> bool:
+    """True while the past is still being read. Every weekday counts, holidays too: a day without a file is marked."""
+    span = (today - HISTORY_START).days
+    weekdays = span // 7 * 5 + sum((HISTORY_START + timedelta(days=span // 7 * 7 + i)).weekday() < 5
+                                   for i in range(span % 7))
+    return days_read(db, ex) < weekdays - UNREADABLE_MARGIN

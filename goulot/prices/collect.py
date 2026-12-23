@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import sqlite3
 from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
@@ -108,7 +109,36 @@ PricePoint = tuple[Any, ...]
 KEYED_APIS = {"eia", "us_census_trade", "fred", "bls_ppi"}
 
 
-def _fetch(client: httpx2.Client, source: str, code: str, start: date, secret: SecretGetter) -> list[PricePoint]:
+def status_of(exc: Exception) -> str:
+    """Why a fetch failed, in a few French words from a closed list: never the source's own text."""
+    if isinstance(exc, PriceSourceError):
+        text = str(exc)
+        if text == "missing key":
+            return "clé absente (« ./bin/goulot setup »)"
+        if text.startswith("HTTP "):
+            return f"refus du service ({text.split(' ')[0]} {text.split(' ')[1][:3]})"
+        if text in ("invalid JSON", "unexpected columns", "ambiguous JSON-stat dimensions", "no chart result"):
+            return "réponse illisible"
+        return "erreur de la source"
+    if isinstance(exc, httpx2.HTTPError):
+        return "service injoignable"
+    return "réponse illisible"
+
+
+def names_of(conn: sqlite3.Connection, instrument_id: str) -> tuple[str, ...]:
+    """Names of the materials linked to a series (French name, PubChem synonyms, Wikidata labels): what a customs
+    description must contain to be that material."""
+    out: list[str] = []
+    for r in conn.execute("SELECT m.name, m.synonyms, m.labels FROM materials m JOIN instrument_links l ON "
+                          "l.material_id = m.id WHERE l.instrument_id = ?", (instrument_id,)):
+        out.append(r["name"])
+        out += [str(x) for x in (json.loads(r["synonyms"] or "[]") or [])[:30]]
+        out += [str(x) for x in (json.loads(r["labels"] or "{}") or {}).values()]
+    return tuple(dict.fromkeys(n for n in out if n and not re.search(r"\d{3,}", n)))
+
+
+def _fetch(client: httpx2.Client, source: str, code: str, start: date, secret: SecretGetter,
+           names: tuple[str, ...] = (), info: dict[str, Any] | None = None) -> list[PricePoint]:
     def key(name: str) -> str:
         value = secret(name)
         if not value:
@@ -124,7 +154,7 @@ def _fetch(client: httpx2.Client, source: str, code: str, start: date, secret: S
     if source == "bls_ppi":
         return list(sources.bls(client, secret("bls"), [code], start.year, date.today().year).get(code, []))
     if source == "us_census_trade":
-        return list(sources.census_unit_prices(client, secret("census"), code, start))
+        return list(sources.census_unit_prices(client, key("census"), code, start, names, info))
     if source == "eurostat":
         dataset, _, filters = code.partition("|")
         return list(sources.eurostat(client, dataset, dict(f.split("=", 1) for f in filters.split("&") if f)))
@@ -173,30 +203,35 @@ def run(db: Database, client: httpx2.Client, secret: SecretGetter, now: datetime
     with db.connect() as conn:
         rows = watched_instruments(conn)
     written: dict[str, int] = {}
-    if enabled(nbs.SOURCE) and any(r["source"] == nbs.SOURCE for r in rows) and any(
-            r["source"] == nbs.SOURCE and _due(r["last_fetch_at"], "tenday", now) for r in rows):
-        try:  # one list page a day, then the releases not read yet: every NBS series at once
+    official = [r for r in rows if r["source"] == nbs.SOURCE]
+    if enabled(nbs.SOURCE) and official and (
+            any(_due(r["last_fetch_at"], "tenday", now) for r in official) or not nbs.history_complete(db)):
+        try:  # one list page, then the releases not read yet, every NBS series at once; each cycle while it fills in
             written[nbs.SOURCE] = nbs.collect(db, client)
         except (httpx2.HTTPError, ValueError) as exc:
             log.warning("price source failed: source=%s error=%s", nbs.SOURCE, type(exc).__name__)
+            with db.transaction() as conn:
+                conn.execute("UPDATE instruments SET last_status = ? WHERE source = ?", (status_of(exc), nbs.SOURCE))
         else:
             with db.transaction() as conn:
-                conn.execute("UPDATE instruments SET last_fetch_at = ? WHERE source = ?",
+                conn.execute("UPDATE instruments SET last_fetch_at = ?, last_status = '' WHERE source = ?",
                              (now.isoformat(timespec="seconds"), nbs.SOURCE))
     for ex in EXCHANGES:
         mine = [r for r in rows if r["source"] == ex.source]
         if not enabled(ex.source) or not mine:
             continue
-        filling = exchange_files.days_read(db, ex) < exchange_files.HISTORY_DAYS * 5 // 7 - 30  # holidays aside
+        filling = exchange_files.filling(db, ex, now.date())
         if not filling and not any(_due(r["last_fetch_at"], "daily", now) for r in mine):
             continue
         try:  # one file per trading day for every product: at most 40 files a run while the history fills in
             written[ex.source] = exchange_files.collect(db, client, ex, now.date())
         except (httpx2.HTTPError, ValueError) as exc:
             log.warning("price source failed: source=%s error=%s", ex.source, type(exc).__name__)
+            with db.transaction() as conn:
+                conn.execute("UPDATE instruments SET last_status = ? WHERE source = ?", (status_of(exc), ex.source))
             continue
         with db.transaction() as conn:
-            conn.execute("UPDATE instruments SET last_fetch_at = ? WHERE source = ?",
+            conn.execute("UPDATE instruments SET last_fetch_at = ?, last_status = '' WHERE source = ?",
                          (now.isoformat(timespec="seconds"), ex.source))
     for inst in rows:
         if inst["source"] in SHARED_SOURCES:
@@ -205,16 +240,43 @@ def run(db: Database, client: httpx2.Client, secret: SecretGetter, now: datetime
             continue
         start = (date.fromisoformat(inst["last_point_at"]) - REFRESH_OVERLAP if inst["last_point_at"]
                  else HISTORY_START.get(inst["frequency"], date(2000, 1, 1)))
+        info: dict[str, Any] = {}
+        with db.connect() as conn:
+            names = names_of(conn, inst["id"])
         try:
-            points = _fetch(client, inst["source"], inst["code"], start, secret)
+            points = _fetch(client, inst["source"], inst["code"], start, secret, names, info)
         except (httpx2.HTTPError, PriceSourceError, ValueError, KeyError) as exc:
             log.warning("price source failed: instrument=%s error=%s", inst["id"], type(exc).__name__)
+            with db.transaction() as conn:
+                conn.execute("UPDATE instruments SET last_status = ? WHERE id = ?", (status_of(exc), inst["id"]))
             continue
         with db.transaction() as conn:
             written[inst["id"]] = prices.upsert(conn, inst["id"], points)
-            conn.execute("UPDATE instruments SET last_fetch_at = ? WHERE id = ?", (now.isoformat(timespec="seconds"),
-                                                                                  inst["id"]))
+            conn.execute("UPDATE instruments SET last_fetch_at = ?, last_status = ? WHERE id = ?",
+                         (now.isoformat(timespec="seconds"), _status_after(conn, inst["id"], points, info),
+                          inst["id"]))
+            _remember(conn, inst["id"], info)
     return written
+
+
+def _status_after(conn: sqlite3.Connection, instrument_id: str, points: list[PricePoint], info: dict[str, Any]
+                  ) -> str:
+    if points:
+        return ""
+    if conn.execute("SELECT last_point_at FROM instruments WHERE id = ?", (instrument_id,)).fetchone()[0]:
+        return ""  # nothing new since the last point: an ordinary day
+    return str(info.get("status") or "aucune donnée renvoyée par la source")
+
+
+def _remember(conn: sqlite3.Connection, instrument_id: str, info: dict[str, Any]) -> None:
+    """A customs series keeps the unit and the ten-digit codes it was computed on, for its sheet."""
+    if not info.get("unit"):
+        return
+    row = conn.execute("SELECT params FROM instruments WHERE id = ?", (instrument_id,)).fetchone()
+    params = {**json.loads(row[0] or "{}"), "hs10": info.get("codes", []), "hs10_labels": info.get("labels", []),
+              "named": bool(info.get("named"))}
+    conn.execute("UPDATE instruments SET unit = ?, params = ? WHERE id = ?",
+                 (info["unit"], json.dumps(params, ensure_ascii=False), instrument_id))
 
 
 def backfill(db: Database, client: httpx2.Client, secret: SecretGetter, material_id: str,
@@ -236,11 +298,15 @@ def backfill(db: Database, client: httpx2.Client, secret: SecretGetter, material
     sources_seen = {r["source"] for r in rows}
     if nbs.SOURCE in sources_seen and enabled(nbs.SOURCE):
         progress("Prix officiels chinois (communiqués du Bureau national des statistiques)…")
-        written[nbs.SOURCE] = nbs.collect(db, client)
+        total, last = 0, -1
+        while total != last:  # until a run brings nothing more
+            last = total
+            total += nbs.collect(db, client)
+        written[nbs.SOURCE] = total
     for ex in EXCHANGES:
         if ex.source not in sources_seen or not enabled(ex.source):
             continue
-        progress(f"Bourse ({ex.source}) : un fichier par jour de cotation, trois ans…")
+        progress(f"Bourse ({ex.source}) : un fichier par jour de cotation, depuis 2016…")
         total = 0
         while True:
             n_before = exchange_files.days_read(db, ex)
@@ -252,17 +318,25 @@ def backfill(db: Database, client: httpx2.Client, secret: SecretGetter, material
         if inst["source"] in SHARED_SOURCES or not enabled(inst["source"]):
             continue
         progress(f"{inst['name']}…")
+        info: dict[str, Any] = {}
+        with db.connect() as conn:
+            names = names_of(conn, inst["id"])
         try:
             points = _fetch(client, inst["source"], inst["code"], HISTORY_START.get(inst["frequency"],
-                                                                                     date(2000, 1, 1)), secret)
-        except PriceSourceError as exc:  # its messages are written by our code, keys masked
-            progress(f"  indisponible : {'clé absente' if str(exc) == 'missing key' else exc}")
-            continue
-        except (httpx2.HTTPError, ValueError, KeyError) as exc:  # their text may hold an address: type only
-            progress(f"  indisponible ({type(exc).__name__})")
+                                                                                     date(2000, 1, 1)), secret,
+                            names, info)
+        except (httpx2.HTTPError, PriceSourceError, ValueError, KeyError) as exc:
+            progress(f"  indisponible : {status_of(exc)}")
+            with db.transaction() as conn:
+                conn.execute("UPDATE instruments SET last_status = ? WHERE id = ?", (status_of(exc), inst["id"]))
             continue
         with db.transaction() as conn:
             written[inst["id"]] = prices.upsert(conn, inst["id"], points)
+            conn.execute("UPDATE instruments SET last_status = ? WHERE id = ?",
+                         (_status_after(conn, inst["id"], points, info), inst["id"]))
+            _remember(conn, inst["id"], info)
+        if info.get("labels"):
+            progress(f"  calculé sur : {' ; '.join(info['labels'][:4])} ({info['unit']})")
         if points:
             days = [p[0] for p in points]
             progress(f"  {len(points)} points, du {min(days)} au {max(days)}")

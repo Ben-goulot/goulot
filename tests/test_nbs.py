@@ -6,6 +6,7 @@ from datetime import date
 from pathlib import Path
 
 import httpx2
+import pytest
 
 from goulot.api.context import AppContext
 from goulot.chain import store as chain_store
@@ -50,7 +51,8 @@ def test_release_list_keeps_price_releases_of_the_nbs_only() -> None:
     assert nbs.parse_list(elsewhere, nbs.BASE) == []
 
 
-def test_collect_reads_each_release_once(ctx: AppContext) -> None:
+def test_collect_reads_each_release_once(ctx: AppContext, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(nbs, "MIN_LIST_PAGES", 2)  # this list is two pages long
     seen: list[httpx2.Request] = []
     pages = {"/sj/zxfb/": page("nbs_list_index"), "/sj/zxfb/index_1.html": page("nbs_list_index_66")}
     release = page("nbs_2026-09-late")
@@ -75,6 +77,73 @@ def test_collect_reads_each_release_once(ctx: AppContext) -> None:
     seen.clear()
     assert nbs.collect(ctx.db, http, start=date(2021, 1, 1), max_pages=5) == 0
     assert [r.url.path for r in seen] == ["/sj/zxfb/"]  # nothing new: one list page, no release
+
+
+def release_list(periods: list[tuple[int, int, str]]) -> str:
+    return "".join(f'<a href="./{y}{m:02d}/t{y}{m:02d}_{part}.html">{y}年{m}月{zh}旬{nbs.TITLE}</a>'
+                   for y, m, zh in periods for part in ({"上": "1", "中": "2", "下": "3"}[zh],))
+
+
+def test_an_interrupted_past_is_caught_up(ctx: AppContext, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Real case (December 2026): the app held the four latest releases of the five years on line. Its first reading
+    had been cut short, and a first page without anything new stopped every later one."""
+    monkeypatch.setattr(nbs, "MIN_LIST_PAGES", 3)
+    pages = {f"/sj/zxfb/{'' if i == 0 else f'index_{i}.html'}": release_list([(2026, 9 - i, z) for z in "上中下"])
+             for i in range(4)}
+    down: set[str] = set()
+    seen: list[str] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        path = request.url.path
+        seen.append(path)
+        if path in down or (path not in pages and "/t20" not in path):
+            return httpx2.Response(404)
+        if path in pages:
+            return httpx2.Response(200, text=pages[path])
+        year, month, part = path[-13:-9], int(path[-9:-7]), "上中下"[int(path[-6]) - 1]
+        return httpx2.Response(200, text=f"<title>{year}年{month}月{part}旬{nbs.TITLE}</title><table><tr><td>甲醇（优等品）"
+                                         "</td><td>吨</td><td>2500</td><td>1</td><td>0</td></tr></table>")
+
+    def points() -> int:
+        with ctx.db.connect() as conn:
+            s = prices.series(conn, "nbs_china_prices:methanol")
+        return len(s.points) if s else 0
+
+    http = client(handler)
+    down.add("/sj/zxfb/index_1.html")  # the second page is missing for a moment: not the end of the list
+    nbs.collect(ctx.db, http)
+    assert points() == 3 and not nbs.history_complete(ctx.db)
+    down.clear()
+    nbs.collect(ctx.db, http, max_releases=4)  # at most so many releases a run
+    assert points() == 7 and not nbs.history_complete(ctx.db)
+    nbs.collect(ctx.db, http)
+    assert points() == 12 and nbs.history_complete(ctx.db)
+    seen.clear()
+    assert nbs.collect(ctx.db, http) == 0 and seen == ["/sj/zxfb/"]  # from then on, one page
+    # Weeks later, new releases fill two pages; the run is cut between them: the next one walks on.
+    pages["/sj/zxfb/"], pages["/sj/zxfb/index_1.html"], pages["/sj/zxfb/index_2.html"] = (
+        release_list([(2026, 11, "上")]), release_list([(2026, 10, "上")]), pages["/sj/zxfb/"])
+    nbs.collect(ctx.db, http, max_releases=1)
+    assert points() == 13 and not nbs.history_complete(ctx.db)
+    nbs.collect(ctx.db, http)
+    assert points() == 14 and nbs.history_complete(ctx.db)
+
+
+def test_exchanges_fill_ten_years(ctx: AppContext) -> None:
+    from goulot.prices import czce, exchange_files
+
+    today = date(2016, 3, 1)
+    http = client(lambda request: httpx2.Response(404))
+    assert exchange_files.filling(ctx.db, czce.EXCHANGE, today)
+    exchange_files.collect(ctx.db, http, czce.EXCHANGE, today)  # 40 files a run
+    with ctx.db.connect() as conn:
+        first, count = conn.execute("SELECT MIN(day), COUNT(*) FROM exchange_days").fetchone()
+    assert count == 39 and first == "2016-01-06"  # newest first; today is not marked as read
+    assert not exchange_files.filling(ctx.db, czce.EXCHANGE, today)
+    exchange_files.collect(ctx.db, http, czce.EXCHANGE, today)
+    with ctx.db.connect() as conn:
+        assert conn.execute("SELECT MIN(day) FROM exchange_days").fetchone()[0] == "2016-01-01"
+    assert exchange_files.filling(ctx.db, czce.EXCHANGE, date(2026, 12, 23))
 
 
 def test_validation_proposes_official_prices_of_inputs(ctx: AppContext) -> None:
@@ -125,8 +194,6 @@ def test_shfe_dominant_contract_settlement() -> None:
 
 
 def test_czce_dominant_contract_settlement() -> None:
-    import pytest
-
     from goulot.prices import czce
     from goulot.prices.exchange_files import UnreadableFile
 

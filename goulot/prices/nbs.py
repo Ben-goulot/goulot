@@ -7,6 +7,10 @@ the title of that release; each release table is read as text, and only the prod
 (exact name before the specification in brackets; the coal blends dropped from the list in the 2020s are left
 out). Every product becomes an instrument, so that any material, input or derivative can be linked to it; release
 URLs already read are kept in `nbs_releases` and never fetched again.
+
+The list goes back about five years (67 pages, end of 2021, in December 2026). Whether that past was read to its end
+is remembered (setting `nbs_history_complete`): until then every run walks the whole list again and reads what is
+missing, so that an interrupted first read is always caught up.
 """
 
 from __future__ import annotations
@@ -23,7 +27,7 @@ from urllib.parse import urljoin, urlsplit
 import httpx2
 
 from goulot.collect.base import fold
-from goulot.db.connection import Database, utcnow
+from goulot.db.connection import Database, get_setting, set_setting, utcnow
 from goulot.net.client import fetch
 from goulot.prices import store as prices
 
@@ -34,7 +38,9 @@ BASE = "https://www.stats.gov.cn/sj/zxfb/"
 TITLE = "流通领域重要生产资料市场价格变动情况"
 TITLE_RE = re.compile(r"(\d{4})年(\d{1,2})月(上|中|下)旬" + TITLE)
 MAX_LIST_PAGES = 80  # about 15 releases of all kinds per page: 67 pages reached back to 2021 in October 2026
-MAX_RELEASES_PER_RUN = 250
+MIN_LIST_PAGES = 20  # a missing page before that one is a hiccup of the site, not the end of the list
+MAX_RELEASES_PER_RUN = 40  # five years are some 180 releases: read over a few cycles, politely
+COMPLETE = "nbs_history_complete"
 MAX_PAGE_BYTES = 2 * 1024 * 1024
 HISTORY_START = date(2016, 1, 1)
 
@@ -257,38 +263,73 @@ def _get(client: httpx2.Client, url: str) -> str | None:
     return result.content.decode("utf-8", errors="replace")
 
 
+def history_complete(db: Database) -> bool:
+    with db.connect() as conn:
+        return get_setting(conn, COMPLETE) == "1"
+
+
+def _mark(db: Database, complete: bool) -> None:
+    with db.transaction() as conn:
+        set_setting(conn, COMPLETE, "1" if complete else "0")
+
+
+def _read(db: Database, client: httpx2.Client, url: str, listed_period: date) -> int:
+    """One release, stored as soon as it is read: an interruption loses nothing. Returns prices written."""
+    html = _get(client, url)
+    if html is None:
+        return 0
+    period, found = parse_release(html)
+    period = period or listed_period
+    written = 0
+    with db.transaction() as conn:
+        for slug, value in found.items():
+            written += prices.upsert(conn, f"{SOURCE}:{slug}", [(period, value)])
+        conn.execute("INSERT OR IGNORE INTO nbs_releases (url, period, products, fetched_at) VALUES (?, ?, ?, ?)",
+                     (url, period.isoformat(), len(found), utcnow()))
+    return written
+
+
 def collect(db: Database, client: httpx2.Client, *, start: date = HISTORY_START,
-            max_pages: int = MAX_LIST_PAGES) -> int:
+            max_pages: int = MAX_LIST_PAGES, max_releases: int = MAX_RELEASES_PER_RUN) -> int:
     """Read the releases not read yet, newest list pages first, back to `start`. Returns prices written.
 
-    The walk stops at the first list page whose releases are all known, or that reaches back before `start`, so
-    a daily run costs one list page."""
+    Once the past was read to its end, the walk stops at the first list page whose releases are all known: a daily
+    run costs one list page. The mark is lifted before anything new is read and set again at the end, so that a run
+    cut short is followed by a full walk."""
     with db.transaction() as conn:
         ensure_instruments(conn)
         known = {r[0] for r in conn.execute("SELECT url FROM nbs_releases")}
-    todo: list[tuple[str, date]] = []
+    was_complete = complete = history_complete(db)
+    read = written = 0
+    ended = False
     for page in range(max_pages):
         url = BASE if page == 0 else f"{BASE}index_{page}.html"
         html = _get(client, url)
         if html is None:
+            ended = page >= MIN_LIST_PAGES
             break
         listed = parse_list(html, url)
         fresh = [(u, p) for u, p in listed if u not in known and p >= start]
-        todo += fresh
-        if (listed and not fresh) or any(p < start for _, p in listed) or len(todo) >= MAX_RELEASES_PER_RUN:
+        if was_complete and listed and not fresh:
+            ended = True
             break
-    written = 0
-    for url, listed_period in sorted(todo, key=lambda item: item[1])[:MAX_RELEASES_PER_RUN]:
-        html = _get(client, url)
-        if html is None:
-            continue
-        period, found = parse_release(html)
-        period = period or listed_period
-        with db.transaction() as conn:
-            for slug, value in found.items():
-                written += prices.upsert(conn, f"{SOURCE}:{slug}", [(period, value)])
-            conn.execute("INSERT OR IGNORE INTO nbs_releases (url, period, products, fetched_at) VALUES (?, ?, ?, ?)",
-                         (url, period.isoformat(), len(found), utcnow()))
-    if todo:
-        log.info("nbs releases read: %s, prices written: %s", len(todo), written)
+        if fresh and complete:
+            _mark(db, False)
+            complete = False
+        for release_url, period in reversed(fresh):
+            if read >= max_releases:
+                break
+            written += _read(db, client, release_url, period)
+            read += 1
+        if read >= max_releases:
+            break  # the rest at the next run
+        if any(p < start for _, p in listed):
+            ended = True
+            break
+    else:
+        ended = True
+    if ended and not complete:
+        _mark(db, True)
+    if read:
+        log.info("nbs releases read: %s, prices written: %s", read, written)
     return written

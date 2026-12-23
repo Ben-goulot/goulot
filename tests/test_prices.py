@@ -19,6 +19,15 @@ from goulot.prices import collect, sources, stats
 from goulot.prices import store as prices
 from tests.test_collect import NOW, validated_chain
 
+CENSUS_HEAD = ["GEN_VAL_MO", "GEN_QY1_MO", "UNIT_QY1", "CTY_CODE", "I_COMMODITY", "I_COMMODITY_LDESC", "COMM_LVL",
+               "time"]
+
+
+def census_rows(rows: list[tuple[str, str, str, str, float, float]]) -> list[list[str]]:
+    """The Census Bureau's answer at the ten-digit level, totals only: (code, description, unit, month, value, qty)."""
+    return [CENSUS_HEAD] + [[str(v), str(q), unit, "-", code, desc, "HS10", month]
+                            for code, desc, unit, month, v, q in rows]
+
 
 def client(handler: Any, seen: list[httpx2.Request] | None = None) -> httpx2.Client:
     def wrapped(request: httpx2.Request) -> httpx2.Response:
@@ -55,11 +64,8 @@ def test_readers() -> None:
                 {"seriesID": "WPU0614", "data": [{"year": "2026", "period": "M09", "value": "310.5"},
                                                  {"year": "2025", "period": "M13", "value": "300"}]}]}})
         if host == "api.census.gov":
-            return httpx2.Response(200, json=[
-                ["GEN_VAL_MO", "GEN_QY1_MO", "UNIT_QY1", "CTY_CODE", "COMM_LVL", "I_COMMODITY", "time"],
-                ["2000000", "1000000", "KG", "-", "HS6", "292610", "2026-07"],
-                ["1500000", "500000", "KG", "5800", "HS6", "292610", "2026-07"],
-                ["0", "0", "KG", "-", "HS6", "292610", "2026-08"]])
+            return httpx2.Response(200, json=census_rows([("2926100000", "ACRYLONITRILE", "KG", "2026-07", 2000000,
+                                                           1000000), ("2926100000", "ACRYLONITRILE", "KG", "2026-08", 0, 0)]))
         if host == "ec.europa.eu":
             return httpx2.Response(200, json={"id": ["freq", "time"], "size": [1, 2], "value": {"0": 108.2, "1": 109.0},
                                               "dimension": {"time": {"category": {"index": {"2026-07": 0,
@@ -78,11 +84,103 @@ def test_readers() -> None:
     assert sources.bls(c, "blskey" * 4, ["WPU0614"], 2025, 2026) == {"WPU0614": [(date(2026, 9, 1), 310.5)]}
     bls_request = next(r for r in seen if r.url.host == "api.bls.gov")
     assert bls_request.method == "POST" and "blskey" not in str(bls_request.url)  # key in the body only
-    assert sources.census_unit_prices(c, None, "292610", date(2026, 1, 1)) == [(date(2026, 7, 1), 2.0, 1000000.0)]
+    assert sources.census_unit_prices(c, "c" * 40, "292610", date(2026, 1, 1)) == [(date(2026, 7, 1), 2.0, 1000000.0)]
     assert sources.eurostat(c, "sts_inpp_m", {"geo": "EU27_2020"}) == [(date(2026, 7, 1), 108.2), (date(2026, 8, 1), 109.0)]
     assert sources.yahoo(c, "TTF=F") == [(date(2026, 10, 16), 35.1)]
     assert sources.stooq(c, "cl.f") == [(date(2026, 10, 16), 2.5)]
     assert all(r.url.scheme == "https" for r in seen)
+
+
+def test_customs_prices_are_read_at_ten_digits_for_the_material_itself(ctx: AppContext) -> None:
+    """Checked from the Mac on 30 November 2026: at six digits the Census Bureau gives values only (quantity 0, unit
+    « - »), so no unit price could ever be computed. At ten digits, one code may mix metals: only those whose
+    description names the material are kept, in the unit that carries the value."""
+    seen: list[httpx2.Request] = []
+    gallium = [("8112921000", "UNWROUGHT GALLIUM INCL POWDERS", "KG", "2025-06", 326510, 650),
+               ("8112924000", "UNWROUGHT NIOBIUM (COLUMBIUM) INCL POWDERS", "KG", "2025-06", 14985533, 294007),
+               ("8112926000", "GERMANIUM UNWROUGHT", "KG", "2025-06", 1733066, 484)]
+    methanol = [("2905112010", "METHANOL (METHYL ALCOHOL) IMPORTED FOR USE IN CHEMICAL PRODUCTION", "L", "2025-06",
+                 9000000, 30000000), ("2905112085", "METHANOL (METHYL ALCOHOL), NESOI", "L", "2025-06", 1000000,
+                                      2000000), ("2905119000", "METHANOL BLENDS", "KG", "2025-06", 10, 1)]
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        code = request.url.params["I_COMMODITY"]
+        if "key" not in request.url.params:
+            return httpx2.Response(200, text="Missing Key $(document).ready(function () {")
+        if code == "811292*":
+            return httpx2.Response(200, json=census_rows(gallium))
+        if code == "290511*":
+            return httpx2.Response(200, json=census_rows(methanol))
+        if code == "282500*":
+            return httpx2.Response(204)
+        return httpx2.Response(200, json=[CENSUS_HEAD, ["5", "0", "-", "-", f"{code[:6]}0000", "X", "HS10", "2025-06"]])
+
+    c = client(handler, seen)
+    info: dict[str, Any] = {}
+    points = sources.census_unit_prices(c, "c" * 40, "811292", date(2025, 1, 1), ("gallium",), info)
+    assert points == [(date(2025, 6, 1), 326510 / 650, 650.0)]  # about 502 USD/kg, gallium alone
+    assert info == {"unit": "USD/KG", "codes": ["8112921000"], "labels": ["UNWROUGHT GALLIUM INCL POWDERS"],
+                    "named": True}
+    params = seen[-1].url.params
+    assert params["COMM_LVL"] == "HS10" and params["CTY_CODE"] == "-" and "I_COMMODITY_LDESC" in params["get"]
+    # Litres never mix with kilos: the unit that carries the value wins.
+    info = {}
+    (point,) = sources.census_unit_prices(c, "c" * 40, "290511", date(2025, 1, 1), ("Methanol", "méthanol"), info)
+    assert point == (date(2025, 6, 1), 10000000 / 32000000, 32000000.0) and info["unit"] == "USD/L"
+    # No import recorded, no quantity published, no key: said, never a silent empty series.
+    info = {}
+    assert sources.census_unit_prices(c, "c" * 40, "282500", date(2025, 1, 1), (), info) == []
+    assert info["status"] == "aucune importation publiée à ce code"
+    info = {}
+    assert sources.census_unit_prices(c, "c" * 40, "281511", date(2025, 1, 1), (), info) == []
+    assert info["status"] == "quantités non publiées pour ce code"
+    try:
+        sources.census_unit_prices(c, None, "292610", date(2025, 1, 1))
+    except sources.PriceSourceError as exc:
+        assert str(exc) == "missing key" and collect.status_of(exc).startswith("clé absente")
+    else:
+        raise AssertionError("a missing key must be an error")
+    # A dropped connection is asked once more.
+    calls: list[int] = []
+
+    def flaky(request: httpx2.Request) -> httpx2.Response:
+        calls.append(1)
+        if len(calls) == 1:
+            raise httpx2.ReadError("dropped")
+        return httpx2.Response(200, json=census_rows(gallium[:1]))
+
+    sources.CENSUS_RETRY_PAUSE_S, pause = 0.0, sources.CENSUS_RETRY_PAUSE_S
+    try:
+        assert len(sources.census_unit_prices(client(flaky), "c" * 40, "811292", date(2025, 1, 1))) == 1
+    finally:
+        sources.CENSUS_RETRY_PAUSE_S = pause
+    assert len(calls) == 2
+
+
+def test_an_empty_series_says_why_on_its_sheet(ctx: AppContext) -> None:
+    material_id = validated_chain(ctx)
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        if request.url.host == "api.census.gov":
+            return httpx2.Response(204)
+        if request.url.host == "api.eia.gov":
+            return httpx2.Response(200, json={"response": {"data": [{"period": "2026-10-16", "value": 70}]}})
+        return httpx2.Response(404)
+
+    collect.run(ctx.db, client(handler), {"eia": "e" * 20}.get, NOW)  # no Census key in this keychain
+    with ctx.db.connect() as conn:
+        state = dict(conn.execute("SELECT id, last_status FROM instruments WHERE source IN ('us_census_trade', 'eia')"))
+    assert state["us_census_trade:292610"].startswith("clé absente") and state["eia:RBRTE"] == ""
+    collect.run(ctx.db, client(handler), {"eia": "e" * 20, "census": "c" * 40}.get, NOW + timedelta(days=8))
+    with ctx.db.connect() as conn:
+        assert conn.execute("SELECT last_status FROM instruments WHERE id = 'us_census_trade:292610'").fetchone()[0] \
+            == "aucune importation publiée à ce code"
+    from goulot.api.watch_routes import _link_state
+
+    with ctx.db.connect() as conn:
+        shown = _link_state(conn, "us_census_trade:292610")
+    assert shown["points"] == 0 and shown["status"] == "aucune importation publiée à ce code"
+    assert material_id
 
 
 # --- storage, best series, proxy ---------------------------------------------------------------------------
@@ -133,11 +231,10 @@ def test_daily_collection_and_silence(ctx: AppContext) -> None:
         if request.url.host == "api.eia.gov":
             return httpx2.Response(200, json={"response": {"data": [{"period": "2026-10-16", "value": 70}]}})
         if request.url.host == "api.census.gov":
-            return httpx2.Response(200, json=[["GEN_VAL_MO", "GEN_QY1_MO", "CTY_CODE", "time"],
-                                              ["900", "450", "-", "2026-07"]])
+            return httpx2.Response(200, json=census_rows([("2926100000", "ACRYLONITRILE", "KG", "2026-07", 900, 450)]))
         return httpx2.Response(404)
 
-    secret = {"eia": "e" * 20}.get
+    secret = {"eia": "e" * 20, "census": "c" * 40}.get
     written = collect.run(ctx.db, client(handler, seen), secret, NOW)
     assert written["eia:RBRTE"] == 1 and written["us_census_trade:292610"] == 1
     again = collect.run(ctx.db, client(handler, seen), secret, NOW + timedelta(hours=3))

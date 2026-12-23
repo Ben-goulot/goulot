@@ -139,36 +139,87 @@ def bls(client: httpx2.Client, key: str | None, series: list[str], start_year: i
     return out
 
 
-def census_unit_prices(client: httpx2.Client, key: str | None, hs6: str, start: date
+CENSUS_RETRY_PAUSE_S = 2.0
+NO_QUANTITY_UNITS = {"", "-", "X", "NO"}  # « - » and « X »: the Census Bureau publishes no quantity for the code
+
+
+def census_unit_prices(client: httpx2.Client, key: str | None, code: str, start: date,
+                       names: tuple[str, ...] = (), info: dict[str, Any] | None = None
                        ) -> list[tuple[date, float, float]]:
-    """US imports of an HS6 code, all origins: monthly value / quantity, with the quantity as volume."""
-    params = {"get": "GEN_VAL_MO,GEN_QY1_MO,UNIT_QY1,CTY_CODE", "COMM_LVL": "HS6", "I_COMMODITY": hs6,
-              "time": f"from {start:%Y-%m}"}
+    """US imports of a customs code, all origins together: monthly value / quantity, with the quantity as volume.
+
+    The Census Bureau publishes quantities at the ten-digit level only (at six digits: value only, quantity 0, unit
+    « - »; checked from the Mac on 30 November 2026). So the ten-digit codes under `code` are asked, totals only
+    (`CTY_CODE=-`), with their description. A six-digit code may cover very different products (8112.92: gallium,
+    indium, niobium, germanium…): when some descriptions name the material (`names`, folded, whole words), only those
+    codes are kept; then only the unit that carries most of the value (KG, L…), so that litres never mix with kilos.
+    `info` receives the unit, the codes kept and their descriptions, for the screen."""
+    from goulot.collect.base import fold
+
+    params = {"get": "GEN_VAL_MO,GEN_QY1_MO,UNIT_QY1,CTY_CODE,I_COMMODITY,I_COMMODITY_LDESC", "COMM_LVL": "HS10",
+              "I_COMMODITY": f"{code}*", "CTY_CODE": "-", "time": f"from {start:%Y-%m}"}
     if key:
         params["key"] = key
-    rows = _ok_json(fetch(client, CENSUS, params=params))
-    if not isinstance(rows, list) or len(rows) < 2:
+    try:
+        result = fetch(client, CENSUS, params=params)
+    except httpx2.TransportError:  # the service drops a connection now and then: asked once more
+        time.sleep(CENSUS_RETRY_PAUSE_S)
+        result = fetch(client, CENSUS, params=params)
+    if result.status == 204:  # no import recorded under that code
+        if info is not None:
+            info["status"] = "aucune importation publiée à ce code"
+        return []
+    if result.status == 200 and b"Missing Key" in (result.content or b"")[:200]:
+        raise PriceSourceError("missing key")
+    rows = _ok_json(result)
+    if not isinstance(rows, list) or len(rows) < 2 or not isinstance(rows[0], list):
         return []
     head = rows[0]
-    idx = {name: head.index(name) for name in ("GEN_VAL_MO", "GEN_QY1_MO", "CTY_CODE", "time") if name in head}
-    totals: dict[date, list[float]] = {}
-    by_country: dict[date, list[float]] = {}
+    try:
+        iv, iq, iu, ic, it = (head.index(n) for n in ("GEN_VAL_MO", "GEN_QY1_MO", "UNIT_QY1", "I_COMMODITY", "time"))
+    except ValueError as exc:
+        raise PriceSourceError("unexpected columns") from exc
+    idesc = head.index("I_COMMODITY_LDESC") if "I_COMMODITY_LDESC" in head else None
+    lines = []
     for r in rows[1:]:
-        value, qty = _num(r[idx["GEN_VAL_MO"]]), _num(r[idx["GEN_QY1_MO"]])
-        if value is None or not qty:
+        if not isinstance(r, list) or len(r) < len(head):
             continue
-        month = date.fromisoformat(str(r[idx["time"]]) + "-01")
-        code = str(r[idx["CTY_CODE"]]) if "CTY_CODE" in idx else "-"
-        if code == "-":
-            totals.setdefault(month, [0.0, 0.0])
-            totals[month][0] += value
-            totals[month][1] += qty
-        elif code.isdigit() and int(code) >= 1000:  # country codes; 0001–0026 are regional aggregates
-            by_country.setdefault(month, [0.0, 0.0])
-            by_country[month][0] += value
-            by_country[month][1] += qty
-    source = totals or by_country
-    return sorted((m, v / q, q) for m, (v, q) in source.items() if q > 0)
+        value, qty = _num(r[iv]), _num(r[iq])
+        if value is None or qty is None:
+            continue
+        lines.append((str(r[ic]), str(r[idesc]) if idesc is not None else "", str(r[iu]).upper(), str(r[it]), value,
+                      qty))
+    wanted = [fold(n) for n in names if len(n.strip()) >= 4]
+
+    def named(desc: str) -> bool:
+        text = fold(desc)
+        return any(re.search(r"(?<![a-z0-9])" + re.escape(n) + r"(?![a-z0-9])", text) for n in wanted)
+
+    codes = {c for c, d, *_ in lines if named(d)}
+    chosen = [ln for ln in lines if ln[0] in codes] if codes else lines
+    by_unit: dict[str, float] = {}
+    for _, _, unit, _, value, qty in chosen:
+        if unit not in NO_QUANTITY_UNITS and qty > 0:
+            by_unit[unit] = by_unit.get(unit, 0.0) + value
+    if not by_unit:
+        if info is not None:
+            info["status"] = "quantités non publiées pour ce code"
+        return []
+    unit = max(by_unit, key=lambda u: by_unit[u])
+    months: dict[date, list[float]] = {}
+    kept: dict[str, str] = {}
+    for c, d, u, t, value, qty in chosen:
+        if u != unit or qty <= 0 or not re.fullmatch(r"\d{4}-\d{2}", t):
+            continue
+        month = date.fromisoformat(t + "-01")
+        months.setdefault(month, [0.0, 0.0])
+        months[month][0] += value
+        months[month][1] += qty
+        kept[c] = d
+    if info is not None:
+        info.update({"unit": f"USD/{unit}", "codes": sorted(kept), "labels": [kept[c][:120] for c in sorted(kept)],
+                     "named": bool(codes)})
+    return sorted((m, v / q, q) for m, (v, q) in months.items() if q > 0)
 
 
 def eurostat(client: httpx2.Client, dataset: str, filters: dict[str, str]) -> list[Point]:

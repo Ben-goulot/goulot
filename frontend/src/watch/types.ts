@@ -162,7 +162,20 @@ export type Sheet = {
   situation: SituationEvent[];
   analyst: AnalystReading | null;
   series: SeriesPayload | null;
-  links: { instrument_id: string; name: string; role: string; rank: number; validated: boolean; proposed_by: string }[];
+  links: {
+    instrument_id: string;
+    name: string;
+    role: string;
+    rank: number;
+    validated: boolean;
+    proposed_by: string;
+    first_point: string | null;
+    last_point: string | null;
+    points: number;
+    unit: string;
+    status: string; // why the series is empty, in the code's own words; "" when it has points
+    computed_on: string[];
+  }[];
   upcoming: { date: string; what: string; source: string }[];
   sites: { name: string; lat: number; lon: number; type: string }[];
   margin: { trend: "up" | "down" | "flat"; change_pct_20: number; series: SeriesPayload | null } | null;
