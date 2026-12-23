@@ -124,7 +124,8 @@ def gdelt_enabled(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture
 def settings(tmp_path: Path) -> Settings:
-    return Settings(home=tmp_path / "home", log_dir_override=tmp_path / "logs")
+    return Settings(home=tmp_path / "home", log_dir_override=tmp_path / "logs",
+                    atlas_dir=tmp_path / "prive" / "carte")  # never a real private folder
 
 
 @pytest.fixture

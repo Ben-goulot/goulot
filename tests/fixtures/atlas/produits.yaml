@@ -1,0 +1,45 @@
+# Fictional product list of the tests: generic substances, made-up codes and series. Nothing from a real list.
+products:
+  - key: methanol
+    cas: 67-56-1
+    names: {fr: méthanol, en: methanol, zh: 甲醇}
+    hs: ["999901"]
+    family: base
+    priority: 2
+    target_pct: 70
+    unit: t/y
+    main_zone: china
+    registries: {example: "0000001"}
+    series:
+      - {rank: 1, source: czce, series: EXAMPLE-EXCHANGE, rhythm: daily, internal: true}
+      - {rank: 3, source: comtrade, series: "999901", rhythm: monthly}
+
+  - key: ammonia
+    cas: 7664-41-7
+    names: {fr: ammoniac, en: ammonia}
+    family: base
+    priority: 3
+    unit: t/y
+    main_zone: europe
+    form: ammoniac (NH3)
+    form_factors: {contained_n: 1.216}
+
+  - key: caustic_soda
+    cas: 1310-73-2
+    names: {fr: soude caustique, en: caustic soda}
+    family: base
+    priority: 3
+    unit: t/y
+    main_zone: americas
+    form: soude sèche
+    form_factors: {solution_50: 0.5, solution_32: 0.32}
+
+  - key: crude_oil
+    cas: null
+    names: {fr: pétrole brut, en: crude oil}
+    family: energy
+    priority: 1
+    unit: b/d
+    main_zone: middle_east
+    series:
+      - {rank: 6, source: stooq, series: EXAMPLE-OIL, rhythm: daily, internal: true}

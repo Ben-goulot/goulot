@@ -1,0 +1,48 @@
+# Réglages publics de la carte mondiale : aucune donnée de la carte.
+# Un domaine correspond aussi à ses sous-domaines. Les autres domaines gardent la fiabilité de config/reliability.yaml.
+
+official_domains:  # fiabilité 0,9
+  # Bourses de valeurs (annonces et rapports annuels des exploitants).
+  - hkexnews.hk
+  - sse.com.cn
+  - szse.cn
+  - twse.com.tw
+  - bseindia.com
+  - nseindia.com
+  - saudiexchange.sa
+  - dfm.ae
+  - adx.ae
+  - qe.com.qa
+  - kind.krx.co.kr
+  - jpx.co.jp
+  # Administrations absentes de config/reliability.yaml.
+  - gov.in
+  - nic.in
+  - gov.sa
+  - gov.ae
+  - gov.qa
+  - gov.kw
+  - gov.om
+  - gov.bh
+  - gov.tw
+  - gov.sg
+  - gov.my
+  - go.th
+  - go.id
+  - jodidata.org
+
+specialized_domains:  # fiabilité 0,7
+  - globalenergymonitor.org
+  - gie.eu
+
+excluded_domains:  # jamais une source : payantes, ou licence sans usage commercial
+  - icis.com
+  - argusmedia.com
+  - spglobal.com
+  - acleddata.com
+  - globalfishingwatch.org
+  - opensanctions.org
+
+batch_max_sites: 30
+wave_size: 12
+zone_min_share_pct: 5

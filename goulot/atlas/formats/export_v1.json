@@ -1,0 +1,297 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Export of the world map (carte.json)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "format",
+    "products",
+    "sites",
+    "capacities",
+    "sources",
+    "inputs",
+    "substitutes",
+    "country_shares",
+    "world_totals",
+    "lines",
+    "shares",
+    "flows"
+  ],
+  "properties": {
+    "format": {"const": "atlas-export-1"},
+    "products": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "key",
+          "cas",
+          "names",
+          "hs",
+          "family",
+          "priority",
+          "target_pct",
+          "unit",
+          "form",
+          "form_factors",
+          "main_zone",
+          "share_basis",
+          "registries",
+          "series"
+        ],
+        "properties": {
+          "key": {"type": "string"},
+          "cas": {"type": ["string", "null"]},
+          "names": {
+            "type": "object",
+            "propertyNames": {"enum": ["fr", "en", "de", "zh", "ja", "ko"]},
+            "additionalProperties": {"type": "string"}
+          },
+          "hs": {"type": "array", "items": {"type": "string"}},
+          "family": {"type": "string"},
+          "priority": {"type": "integer"},
+          "target_pct": {"type": ["integer", "null"]},
+          "unit": {"type": "string"},
+          "form": {"type": "string"},
+          "form_factors": {
+            "type": "object",
+            "propertyNames": {
+              "enum": [
+                "contained_n",
+                "p2o5",
+                "h3po4",
+                "contained_li",
+                "lce",
+                "solution_50",
+                "solution_32",
+                "mixed_xylenes"
+              ]
+            },
+            "additionalProperties": {"type": "number"}
+          },
+          "main_zone": {"type": "string"},
+          "share_basis": {"type": "string"},
+          "registries": {"type": "object", "additionalProperties": {"type": "string"}},
+          "series": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["rank", "source", "series", "rhythm", "internal"],
+              "properties": {
+                "rank": {"type": "integer"},
+                "source": {"type": "string"},
+                "series": {"type": "string"},
+                "rhythm": {"type": "string"},
+                "internal": {"type": "boolean"}
+              }
+            }
+          }
+        }
+      }
+    },
+    "sites": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "kind",
+          "name",
+          "operator",
+          "group_name",
+          "legal_names",
+          "local_names",
+          "country_iso2",
+          "lat",
+          "lon",
+          "precision",
+          "status",
+          "start_year",
+          "end_year",
+          "registry_ids",
+          "confidence",
+          "sources"
+        ],
+        "properties": {
+          "id": {"type": "integer"},
+          "kind": {"type": "string"},
+          "name": {"type": "string"},
+          "operator": {"type": ["string", "null"]},
+          "group_name": {"type": ["string", "null"]},
+          "legal_names": {"type": "array", "items": {"type": "string"}},
+          "local_names": {"type": "array", "items": {"type": "string"}},
+          "country_iso2": {"type": "string"},
+          "lat": {"type": ["number", "null"]},
+          "lon": {"type": ["number", "null"]},
+          "precision": {"type": "string"},
+          "status": {"type": "string"},
+          "start_year": {"type": ["integer", "null"]},
+          "end_year": {"type": ["integer", "null"]},
+          "registry_ids": {"type": "object", "additionalProperties": {"type": "string"}},
+          "confidence": {"type": "string"},
+          "sources": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["source_id", "field"],
+              "properties": {"source_id": {"type": "integer"}, "field": {"type": "string"}}
+            }
+          }
+        }
+      }
+    },
+    "capacities": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "site_id",
+          "product_key",
+          "value",
+          "value_low",
+          "value_high",
+          "unit",
+          "form",
+          "year",
+          "basis",
+          "source_id",
+          "confidence"
+        ],
+        "properties": {
+          "id": {"type": "integer"},
+          "site_id": {"type": "integer"},
+          "product_key": {"type": "string"},
+          "value": {"type": ["number", "null"]},
+          "value_low": {"type": ["number", "null"]},
+          "value_high": {"type": ["number", "null"]},
+          "unit": {"type": "string"},
+          "form": {"type": "string"},
+          "year": {"type": ["integer", "null"]},
+          "basis": {"type": "string"},
+          "source_id": {"type": "integer"},
+          "confidence": {"type": "string"}
+        }
+      }
+    },
+    "sources": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "url", "publisher", "reliability", "read_on"],
+        "properties": {
+          "id": {"type": "integer"},
+          "url": {"type": "string"},
+          "publisher": {"type": "string"},
+          "reliability": {"type": "number"},
+          "read_on": {"type": "string"}
+        }
+      }
+    },
+    "inputs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["product_key", "input_key", "input_name", "process", "yield_t_per_t", "source_id"],
+        "properties": {
+          "product_key": {"type": "string"},
+          "input_key": {"type": "string"},
+          "input_name": {"type": "string"},
+          "process": {"type": "string"},
+          "yield_t_per_t": {"type": ["number", "null"]},
+          "source_id": {"type": "integer"}
+        }
+      }
+    },
+    "substitutes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["product_key", "name", "source_id"],
+        "properties": {
+          "product_key": {"type": "string"},
+          "name": {"type": "string"},
+          "source_id": {"type": "integer"}
+        }
+      }
+    },
+    "country_shares": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["product_key", "year", "country_iso2", "share_pct", "source_id"],
+        "properties": {
+          "product_key": {"type": "string"},
+          "year": {"type": "integer"},
+          "country_iso2": {"type": "string"},
+          "share_pct": {"type": "number"},
+          "source_id": {"type": "integer"}
+        }
+      }
+    },
+    "world_totals": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["product_key", "year", "value", "unit", "form", "basis", "source_id"],
+        "properties": {
+          "product_key": {"type": "string"},
+          "year": {"type": "integer"},
+          "value": {"type": "number"},
+          "unit": {"type": "string"},
+          "form": {"type": "string"},
+          "basis": {"type": "string"},
+          "source_id": {"type": "integer"}
+        }
+      }
+    },
+    "lines": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "kind",
+          "name",
+          "operator",
+          "countries",
+          "geometry",
+          "capacity",
+          "unit",
+          "status",
+          "registry_ids",
+          "source_id"
+        ],
+        "properties": {
+          "id": {"type": "integer"},
+          "kind": {"type": "string"},
+          "name": {"type": "string"},
+          "operator": {"type": ["string", "null"]},
+          "countries": {"type": "array", "items": {"type": "string"}},
+          "geometry": {"type": "array", "items": {"$ref": "#/$defs/coordinates"}},
+          "capacity": {"type": ["number", "null"]},
+          "unit": {"type": "string"},
+          "status": {"type": "string"},
+          "registry_ids": {"type": "object", "additionalProperties": {"type": "string"}},
+          "source_id": {"type": "integer"}
+        }
+      }
+    },
+    "shares": {"type": "array", "maxItems": 0},
+    "flows": {"type": "array", "maxItems": 0}
+  },
+  "$defs": {
+    "coordinates": {"anyOf": [{"type": "number"}, {"type": "array", "items": {"$ref": "#/$defs/coordinates"}}]}
+  }
+}

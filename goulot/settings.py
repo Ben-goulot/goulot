@@ -48,6 +48,12 @@ def _default_home() -> Path:
     return Path.home() / "Library" / "Application Support" / "Goulot"
 
 
+def _default_atlas_dir() -> Path:
+    """Folder of the private repository holding the world map's files."""
+    configured = os.environ.get("GOULOT_ATLAS_DIR")
+    return Path(configured).expanduser() if configured else REPO_ROOT / "prive" / "carte"
+
+
 @dataclass(frozen=True)
 class Settings:
     home: Path = field(default_factory=lambda: Path(os.environ.get("GOULOT_HOME") or _default_home()))
@@ -58,6 +64,7 @@ class Settings:
     bind_hosts: tuple[str, ...] = (LOOPBACK_V4, LOOPBACK_V6)
     config_dir: Path = CONFIG_DIR
     frontend_dist: Path = FRONTEND_DIST
+    atlas_dir: Path = field(default_factory=_default_atlas_dir)
 
     @property
     def data_dir(self) -> Path:
@@ -66,6 +73,11 @@ class Settings:
     @property
     def db_path(self) -> Path:
         return self.data_dir / "goulot.sqlite"
+
+    @property
+    def atlas_db_path(self) -> Path:
+        """The world map's own base: its commands never open `db_path`."""
+        return self.data_dir / "carte.sqlite"
 
     @property
     def backup_dir(self) -> Path:

@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Product list of the world map (produits.yaml)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["products"],
+  "properties": {
+    "products": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["key", "cas", "names", "unit", "family", "priority", "main_zone"],
+        "properties": {
+          "key": {"type": "string", "pattern": "^[a-z0-9_]+$"},
+          "cas": {"type": ["string", "null"]},
+          "names": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["fr", "en"],
+            "properties": {
+              "fr": {"type": "string", "minLength": 1},
+              "en": {"type": "string", "minLength": 1},
+              "de": {"type": "string", "minLength": 1},
+              "zh": {"type": "string", "minLength": 1},
+              "ja": {"type": "string", "minLength": 1},
+              "ko": {"type": "string", "minLength": 1}
+            }
+          },
+          "hs": {"type": "array", "items": {"type": "string", "pattern": "^[0-9]+$"}},
+          "unit": {"type": "string"},
+          "registries": {"type": "object", "additionalProperties": {"type": "string"}},
+          "series": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["rank", "source", "series", "rhythm"],
+              "properties": {
+                "rank": {"type": "integer", "minimum": 1, "maximum": 6},
+                "source": {"type": "string", "minLength": 1},
+                "series": {"type": "string", "minLength": 1},
+                "rhythm": {"enum": ["daily", "weekly", "tenday", "monthly", "customs"]},
+                "internal": {"type": "boolean"}
+              }
+            }
+          },
+          "family": {"enum": ["base", "feedstock", "energy", "metal", "polymer", "derivative"]},
+          "priority": {"type": "integer", "minimum": 1, "maximum": 3},
+          "target_pct": {"type": ["integer", "null"], "minimum": 1, "maximum": 100},
+          "main_zone": {"type": "string"},
+          "share_basis": {"enum": ["own", "refining"]},
+          "form": {"type": "string"},
+          "form_factors": {"type": "object", "additionalProperties": {"type": "number", "exclusiveMinimum": 0}}
+        }
+      }
+    }
+  }
+}

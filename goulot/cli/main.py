@@ -426,6 +426,11 @@ def build_parser() -> argparse.ArgumentParser:
     csub = cases.add_subparsers(dest="cases_action", required=True)
     build = csub.add_parser("build", help="prépare les cas passés d'une matière validée (devis, puis confirmation)")
     build.add_argument("--cas", required=True, help="numéro CAS d'une matière déjà ajoutée et validée")
+    atlas = sub.add_parser("atlas", help="carte mondiale de la production (base et dossier à part)")
+    asub = atlas.add_subparsers(dest="atlas_action", required=True)
+    asub.add_parser("status", help="produits, sites et sources de la carte")
+    asub.add_parser("sync-products", help="lit la liste des produits et complète leurs noms par Wikidata")
+    asub.add_parser("export", help="écrit la carte contrôlée dans le dossier privé")
     dev = sub.add_parser("dev", help="commandes de développement (dans votre Terminal)")
     dsub = dev.add_subparsers(dest="dev_action", required=True)
     rec = dsub.add_parser("record", help="reconstruction réelle d'un CAS de test, réponses IA enregistrées")
@@ -651,12 +656,13 @@ def main(argv: list[str] | None = None) -> None:
         settings = load_settings()
     except BindError as exc:
         sys.exit(str(exc))
+    from goulot.cli.atlas import cmd_atlas
     from goulot.cli.updates import cmd_db, cmd_update, is_workcopy
     from goulot.updater.state import Layout
 
-    if is_workcopy() and args.command != "dev" and Layout(settings.home).current.is_symlink():
+    if is_workcopy() and args.command not in ("dev", "atlas") and Layout(settings.home).current.is_symlink():
         sys.exit("Goulot est installé : utilisez « goulot " + args.command + " » (la version installée). "
-                 "La copie de travail ne sert plus qu'aux commandes « ./bin/goulot dev ».")
+                 "La copie de travail ne sert plus qu'aux commandes « ./bin/goulot dev » et « ./bin/goulot atlas ».")
     handlers = {
         "setup": cmd_setup,
         "start": cmd_start,
@@ -670,6 +676,7 @@ def main(argv: list[str] | None = None) -> None:
         "export": cmd_export,
         "history": cmd_history,
         "cases": cmd_cases,
+        "atlas": cmd_atlas,
         "update": cmd_update,
         "db": cmd_db,
     }

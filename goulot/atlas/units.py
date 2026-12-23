@@ -1,0 +1,82 @@
+"""Units and forms of the map's quantities. `None` means « never added »: an unknown or ambiguous unit, a unit of
+another dimension, or a form without a fixed factor."""
+
+from __future__ import annotations
+
+import unicodedata
+from collections.abc import Mapping
+
+CANONICAL_UNITS = ("t/y", "b/d", "Mt/y", "bcm/y", "TWh")
+
+# unit: (dimension, size in the dimension's base unit). A conversion only exists within a dimension.
+UNITS: dict[str, tuple[str, float]] = {
+    "t/y": ("mass", 1), "kt/y": ("mass", 1_000), "10kt/y": ("mass", 10_000), "Mt/y": ("mass", 1_000_000),
+    "t/d": ("mass", 365), "kt/d": ("mass", 365_000), "lb/y": ("mass", 0.00045359237), "st/y": ("mass", 0.90718474),
+    "b/d": ("oil", 1), "kb/d": ("oil", 1_000), "MMb/d": ("oil", 1_000_000),
+    "bcm/y": ("gas", 1), "mcm/d": ("gas", 0.365), "bcf/d": ("gas", 10.3356),
+    "TWh": ("energy", 1), "GWh": ("energy", 0.001),
+}
+
+FORMS = ("", "contained_n", "p2o5", "h3po4", "contained_li", "lce", "solution_50", "solution_32", "mixed_xylenes",
+         "other")
+
+# Spellings, compared in lower case: a quantity followed by a period, or a whole compact abbreviation. « mt » and
+# « mb » are absent on purpose: metric or million tonnes, thousand or million barrels.
+_QUANTITIES = {
+    "t": ("t", "tonne", "tonnes", "metric ton", "metric tons", "metric tonne", "metric tonnes", "吨"),
+    "kt": ("kt", "thousand tonnes", "thousand metric tons", "thousand metric tonnes", "milliers de tonnes", "千吨"),
+    "10kt": ("10kt", "万吨"),
+    "Mt": ("million tonnes", "million metric tons", "million metric tonnes", "millions de tonnes", "百万吨"),
+    "lb": ("lb", "lbs", "pounds"),
+    "st": ("st", "short ton", "short tons"),
+    "b": ("b", "bbl", "barrel", "barrels", "baril", "barils", "桶"),
+    "kb": ("kb", "kbbl", "thousand barrels", "milliers de barils", "千桶"),
+    "MMb": ("mmb", "mmbbl", "million barrels", "millions de barils", "百万桶"),
+    "bcm": ("bcm", "billion cubic metres", "billion cubic meters", "milliards de m3"),
+    "mcm": ("mcm", "million cubic metres", "million cubic meters", "millions de m3"),
+    "bcf": ("bcf", "billion cubic feet"),
+}
+_PERIODS = {
+    "y": ("/y", "/yr", "/year", "/a", "/an", " per year", " per annum", " a year", " par an", "/年", "每年"),
+    "d": ("/d", "/day", "/j", " per day", " a day", " par jour", "/日", "/天", "每日", "每天"),
+}
+_COMPACT = {
+    "t/y": ("tpa", "tpy"), "kt/y": ("kta", "ktpa", "ktpy"), "Mt/y": ("mmtpa",), "t/d": ("tpd",), "kt/d": ("ktpd",),
+    "b/d": ("bpd",), "kb/d": ("kbd", "kbpd"), "MMb/d": ("mmbd", "mmbpd"), "bcf/d": ("bcfd",), "TWh": ("twh",),
+    "GWh": ("gwh",),
+}
+
+
+def _spellings() -> dict[str, str]:
+    found = {word: unit for unit, words in _COMPACT.items() for word in words}
+    for quantity, words in _QUANTITIES.items():
+        for period, endings in _PERIODS.items():
+            unit = f"{quantity}/{period}"
+            if unit in UNITS:
+                found.update({word + ending: unit for word in words for ending in endings})
+    return found
+
+
+_SPELLINGS = _spellings()
+
+
+def parse_unit(text: str) -> str | None:
+    """The unit of `UNITS` written in `text`, or None when it is unknown or has two meanings."""
+    written = " ".join(unicodedata.normalize("NFKC", text).split())
+    if written.startswith(("Mt/", "Mt ")):  # the only case that matters: « MT » and « mt » may be metric tonnes
+        written = "million tonnes" + written[2:]
+    return _SPELLINGS.get(written.lower())
+
+
+def to_canonical(value: float, unit: str, canonical: str) -> float | None:
+    if unit not in UNITS or canonical not in UNITS or UNITS[unit][0] != UNITS[canonical][0]:
+        return None
+    return value * UNITS[unit][1] / UNITS[canonical][1]
+
+
+def in_product_form(value: float, form: str, factors: Mapping[str, float]) -> float | None:
+    """`value` in the product's retained form; a source that states no form already speaks of it."""
+    if not form:
+        return value
+    factor = factors.get(form)
+    return None if factor is None else value * factor

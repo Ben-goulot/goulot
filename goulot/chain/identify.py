@@ -111,15 +111,16 @@ def _wikidata_label(client: httpx2.Client, cas: str) -> tuple[str, str] | None:
     return qid, rows[0].get("itemLabel", {}).get("value", "")
 
 
-def wikidata_labels(client: httpx2.Client, cas: str) -> dict[str, str] | None:
-    """Labels of the item whose P231 is `cas`, in LABEL_LANGS: {} when there is none, None when Wikidata did not
+def wikidata_labels(client: httpx2.Client, cas: str,
+                    langs: tuple[str, ...] = LABEL_LANGS) -> dict[str, str] | None:
+    """Labels of the item whose P231 is `cas`, in `langs`: {} when there is none, None when Wikidata did not
     answer (asked again later). External text: cleaned and bounded, used only as a word to look for."""
     if normalize_cas(cas) != cas:
         return None
-    langs = ", ".join(f'"{lang}"' for lang in (*LABEL_LANGS, *ZH_VARIANTS))
+    codes = ", ".join(f'"{lang}"' for lang in (*langs, *ZH_VARIANTS))
     sparql = (
         'SELECT ?label WHERE { ?item wdt:P231 "' + cas + '" ; rdfs:label ?label . '
-        "FILTER(LANG(?label) IN (" + langs + ")) }"
+        "FILTER(LANG(?label) IN (" + codes + ")) }"
     )
     try:
         data = _json(client, WIKIDATA, params={"query": sparql, "format": "json"})
@@ -130,7 +131,7 @@ def wikidata_labels(client: httpx2.Client, cas: str) -> dict[str, str] | None:
         label = row.get("label") or {}
         lang, value = str(label.get("xml:lang") or ""), " ".join(str(label.get("value") or "").split())
         lang = "zh" if lang in ZH_VARIANTS else lang  # simplified Chinese when the plain label is missing
-        if lang in LABEL_LANGS and lang not in out and 0 < len(value) <= 60 and value.isprintable():
+        if lang in langs and lang not in out and 0 < len(value) <= 60 and value.isprintable():
             out[lang] = value
     return out
 

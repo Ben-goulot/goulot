@@ -49,3 +49,6 @@ frontend/*.tsbuildinfo
 
 # Working notes addressed to Claude Code: personal, never published
 docs/RETOURS_*.md
+
+# Private repository of the world map (product list, reports, exports): never in the public repository
+prive/
