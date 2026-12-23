@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -151,3 +152,53 @@ def test_load_export_rejects_another_format(tmp_path: Path) -> None:
                         encoding="utf-8")
     with pytest.raises(ValueError, match="format"):
         atlas_export.load_export(out)
+
+
+def checked(db: Database) -> None:
+    with db.transaction() as conn:
+        conn.execute("UPDATE atlas_sites SET check_state = 'ok'")
+        conn.execute("UPDATE atlas_capacities SET check_state = 'ok'")
+
+
+def capacity_of(db: Database, **fields: Any) -> int:
+    """A capacity of the validated site of `filled`, from its own source."""
+    with db.transaction() as conn:
+        site_id, source_id, batch = conn.execute(
+            "SELECT s.id, x.source_id, s.batch_id FROM atlas_sites s JOIN atlas_site_sources x ON x.site_id = s.id"
+        ).fetchone()
+        capacity = store.CapacityIn(site_id=site_id, product_key="methanol", source_id=source_id,
+                                    confidence="medium", **fields)
+        return store.add_capacity(conn, capacity, batch, NOW)
+
+
+def test_capacity_without_value_says_what_a_site_makes(tmp_path: Path) -> None:
+    db = filled(tmp_path)
+    added = capacity_of(db, unit="", basis="capacity")
+    checked(db)
+    [row] = [c for c in exported(db, tmp_path / "out")["capacities"] if c["id"] == added]
+    assert (row["value"], row["value_low"], row["value_high"]) == (None, None, None)
+    assert row["product_key"] == "methanol"
+
+
+def test_planned_capacity_is_a_basis_of_its_own(tmp_path: Path) -> None:
+    db = filled(tmp_path)
+    added = capacity_of(db, value=50.0, unit="kt/y", basis="planned")
+    checked(db)
+    [row] = [c for c in exported(db, tmp_path / "out")["capacities"] if c["id"] == added]
+    assert row["basis"] == "planned"
+    with pytest.raises(sqlite3.IntegrityError):
+        capacity_of(db, value=50.0, unit="kt/y", basis="rumoured")
+
+
+def test_site_town_and_process_are_kept_and_exported(tmp_path: Path) -> None:
+    db = filled(tmp_path)
+    with db.transaction() as conn:
+        add_test_site(conn, name="Usine B", city="宁波", urls=("https://www.epa.gov/b",))
+        conn.execute("UPDATE atlas_sites SET province = 'Zhejiang' WHERE name = 'Usine B'")
+    added = capacity_of(db, value=50.0, unit="kt/y", basis="capacity", process="coal")
+    checked(db)
+    data = exported(db, tmp_path / "out")
+    assert [(s["city"], s["province"]) for s in data["sites"]] == [("", ""), ("宁波", "Zhejiang")]
+    assert {c["id"]: c["process"] for c in data["capacities"]}[added] == "coal"
+    assert store.SiteIn(kind="plant", name="C", country_iso2="CN", province="Zhejiang", precision="city",
+                        status="operating", confidence="low").province == "Zhejiang"

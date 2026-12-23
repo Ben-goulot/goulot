@@ -60,6 +60,8 @@ class SiteIn:
     legal_names_json: str = "[]"
     local_names_json: str = "[]"
     country_iso2: str
+    city: str = ""
+    province: str = ""
     lat: float | None = None
     lon: float | None = None
     precision: str
@@ -81,6 +83,7 @@ class CapacityIn:
     form: str = ""
     year: int | None = None
     basis: str
+    process: str = ""
     source_id: int | None
     confidence: str
 

@@ -46,11 +46,11 @@ def _batch(conn: Connection, product: str, country: str) -> int:
 
 def add_test_site(conn: Connection, *, name: str, operator: str | None = None, group: str | None = None,
                   country: str = "FR", lat: float | None = None, lon: float | None = None, kind: str = "plant",
-                  status: str = "operating", local_names: Sequence[str] = (),
+                  status: str = "operating", city: str = "", local_names: Sequence[str] = (),
                   urls: Sequence[str] = ("https://www.epa.gov/x",), product: str = "methanol") -> int:
     ensure_product(conn, product)
     sources = [store.add_source(conn, url, "Test", READ_ON) for url in urls]
-    site = store.SiteIn(kind=kind, name=name, operator=operator, group_name=group, country_iso2=country, lat=lat,
+    site = store.SiteIn(kind=kind, name=name, operator=operator, group_name=group, country_iso2=country, city=city, lat=lat,
                         lon=lon, precision="exact" if lat is not None else "country", status=status,
                         confidence="medium", local_names_json=json.dumps(list(local_names), ensure_ascii=False))
     return store.add_site(conn, site, sources, _batch(conn, product, country), NOW)

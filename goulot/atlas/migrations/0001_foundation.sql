@@ -94,6 +94,8 @@ CREATE TABLE atlas_sites (
     legal_names_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(legal_names_json)),
     local_names_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(local_names_json)),
     country_iso2 TEXT NOT NULL,
+    city TEXT NOT NULL DEFAULT '',
+    province TEXT NOT NULL DEFAULT '',
     lat REAL CHECK (lat BETWEEN -90 AND 90),
     lon REAL CHECK (lon BETWEEN -180 AND 180),
     precision TEXT NOT NULL CHECK (precision IN ('exact', 'city', 'region', 'country')),
@@ -117,6 +119,8 @@ CREATE TABLE atlas_site_sources (
     PRIMARY KEY (site_id, source_id, field)
 );
 
+-- A row without any value (value, value_low and value_high NULL) means « makes this product, capacity unknown »:
+-- it is what links a site to its products.
 CREATE TABLE atlas_capacities (
     id INTEGER PRIMARY KEY,
     site_id INTEGER NOT NULL REFERENCES atlas_sites(id),
@@ -127,7 +131,9 @@ CREATE TABLE atlas_capacities (
     unit TEXT NOT NULL,
     form TEXT NOT NULL DEFAULT '',
     year INTEGER,
-    basis TEXT NOT NULL CHECK (basis IN ('capacity', 'production', 'intake', 'storage')),
+    -- planned: announced or under construction, never counted in a share.
+    basis TEXT NOT NULL CHECK (basis IN ('capacity', 'production', 'intake', 'storage', 'planned')),
+    process TEXT NOT NULL DEFAULT '',  -- process or feedstock of the plant for this product, when the source gives it
     source_id INTEGER NOT NULL REFERENCES atlas_sources(id),
     batch_id INTEGER NOT NULL REFERENCES atlas_batches(id),
     confidence TEXT NOT NULL CHECK (confidence IN ('high', 'medium', 'low')),

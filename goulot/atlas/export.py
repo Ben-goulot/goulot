@@ -54,8 +54,9 @@ def _document(conn: Connection) -> dict[str, Any]:
         product["series"] = [{**{k: v for k, v in s.items() if k != "product_key"}, "internal": bool(s["internal"])}
                              for s in series if s["product_key"] == product["key"]]
     sites = _rows(conn, "SELECT id, kind, name, operator, group_name, legal_names_json, local_names_json, "
-                        "country_iso2, lat, lon, precision, status, start_year, end_year, registry_ids_json, "
-                        "confidence FROM atlas_sites WHERE check_state = 'ok' AND merged_into IS NULL ORDER BY id")
+                        "country_iso2, city, province, lat, lon, precision, status, start_year, end_year, "
+                        "registry_ids_json, confidence FROM atlas_sites "
+                        "WHERE check_state = 'ok' AND merged_into IS NULL ORDER BY id")
     links = _rows(conn, "SELECT l.site_id, l.source_id, l.field FROM atlas_site_sources l "
                         "JOIN atlas_sites s ON s.id = l.site_id WHERE s.check_state = 'ok' AND s.merged_into IS NULL "
                         "ORDER BY l.site_id, l.source_id, l.field")
@@ -67,9 +68,10 @@ def _document(conn: Connection) -> dict[str, Any]:
         "products": products,
         "sites": sites,
         "capacities": _rows(conn, "SELECT c.id, c.site_id, c.product_key, c.value, c.value_low, c.value_high, c.unit, "
-                                  "c.form, c.year, c.basis, c.source_id, c.confidence FROM atlas_capacities c "
-                                  "JOIN atlas_sites s ON s.id = c.site_id WHERE c.check_state = 'ok' "
-                                  "AND s.check_state = 'ok' AND s.merged_into IS NULL ORDER BY c.id"),
+                                  "c.form, c.year, c.basis, c.process, c.source_id, c.confidence "
+                                  "FROM atlas_capacities c JOIN atlas_sites s ON s.id = c.site_id "
+                                  "WHERE c.check_state = 'ok' AND s.check_state = 'ok' AND s.merged_into IS NULL "
+                                  "ORDER BY c.id"),
         "inputs": _rows(conn, "SELECT product_key, input_key, input_name, process, yield_t_per_t, source_id "
                               "FROM atlas_inputs ORDER BY 1, 2, 3, 4, 5, 6"),
         "substitutes": _rows(conn, "SELECT product_key, name, source_id FROM atlas_substitutes "

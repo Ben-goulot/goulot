@@ -105,6 +105,8 @@
           "legal_names",
           "local_names",
           "country_iso2",
+          "city",
+          "province",
           "lat",
           "lon",
           "precision",
@@ -124,6 +126,8 @@
           "legal_names": {"type": "array", "items": {"type": "string"}},
           "local_names": {"type": "array", "items": {"type": "string"}},
           "country_iso2": {"type": "string"},
+          "city": {"type": "string"},
+          "province": {"type": "string"},
           "lat": {"type": ["number", "null"]},
           "lon": {"type": ["number", "null"]},
           "precision": {"type": "string"},
@@ -160,6 +164,7 @@
           "form",
           "year",
           "basis",
+          "process",
           "source_id",
           "confidence"
         ],
@@ -174,6 +179,7 @@
           "form": {"type": "string"},
           "year": {"type": ["integer", "null"]},
           "basis": {"type": "string"},
+          "process": {"type": "string"},
           "source_id": {"type": "integer"},
           "confidence": {"type": "string"}
         }
