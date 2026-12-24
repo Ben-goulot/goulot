@@ -220,8 +220,8 @@ def _choose(site: Row, candidates: list[Installation]) -> Installation | None:
 
 
 def _taken(conn: Connection, site: Row, found: Installation, installations: list[Installation]) -> bool:
-    """One installation, one site: another site of the country has its number, or has none of this registry and could
-    be it too. An exact site is not held back by a less precise one."""
+    """One installation, one site: another site of the country has its number, or has none of this registry and would
+    choose it too. An exact site is not held back by a less precise one."""
     others = conn.execute("SELECT * FROM atlas_sites WHERE country_iso2 = ? AND merged_into IS NULL AND id <> ?",
                           (site["country_iso2"], site["id"]))
     for other in others:
@@ -229,8 +229,8 @@ def _taken(conn: Connection, site: Row, found: Installation, installations: list
         if found.registry in numbers:
             if str(numbers[found.registry]) == found.registry_id:
                 return True
-        elif ((_is_exact(other) or not _is_exact(site)) and _within_reach(other, found)
-              and found in _candidates(other, installations)):
+        elif ((_is_exact(other) or not _is_exact(site)) and _within_reach(other, found)  # cheap, asked first
+              and _choose(other, _candidates(other, installations)) == found):
             return True
     return False
 
@@ -256,7 +256,7 @@ def _site_row(conn: Connection, site_id: int) -> Row | None:
 
 def match_installation(conn: Connection, site_id: int) -> Installation | None:
     """The installation that is this site: the one of its registry number; without a number, one of its company,
-    close enough, that no other site could be. Reads only."""
+    close enough, that no other site would choose. Reads only."""
     site = _site_row(conn, site_id)
     return _match(conn, site) if site else None
 
@@ -298,11 +298,8 @@ def confirm_country(conn: Connection, registry: str, now: datetime) -> CountryRe
     """`confirm_site` for every site of the registry's country."""
     sites = conn.execute("SELECT id, precision FROM atlas_sites WHERE country_iso2 = ? AND merged_into IS NULL "
                          "ORDER BY id", (READERS[registry].COUNTRY,)).fetchall()
-    confirmed: set[int] = set()
-    # A site that takes its number stops competing, which may free another: pass again until nothing new, so the
-    # result does not depend on the order of the sites.
-    while new := {site_id for site_id, _ in sites if site_id not in confirmed and confirm_site(conn, site_id, now)}:
-        confirmed |= new
+    # One pass, whatever the order: what a site would choose comes from its own data only.
+    confirmed = [site_id for site_id, _ in sites if confirm_site(conn, site_id, now)]
     exact = {r[0] for r in conn.execute("SELECT id FROM atlas_sites WHERE precision = 'exact'")}
     precised = sum(precision != "exact" and site_id in exact for site_id, precision in sites)
     return CountryReport(sites=len(sites), confirmed=len(confirmed), precised=precised)

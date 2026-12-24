@@ -392,6 +392,21 @@ def test_exact_site_comes_before_a_city_level_one(tmp_path: Path, order: int) ->
     assert confirm_all(db) == 1 and numbers(db) == {"Point": "1", "Town": None}
 
 
+@pytest.mark.parametrize("order", [1, -1])
+def test_neighbouring_plants_of_one_company_each_keep_their_own(tmp_path: Path, order: int) -> None:
+    db = atlas_db(tmp_path)
+    read(db, npri(north(0.5, "1"), north(2.5, "2")))
+    for name, km in [("South", 0.0), ("North", 3.0)][::order]:
+        site(db, name=name, km=km)
+    assert confirm_all(db) == 2 and numbers(db) == {"South": "1", "North": "2"}
+
+    towns = atlas_db(tmp_path / "towns")
+    read(towns, npri(north(0, "1", City="One Town"), north(10.0, "2", City="Two Town")))
+    for name, km, town in [("South", 1.0, "One Town"), ("North", 9.0, "Two Town")][::order]:
+        site(towns, name=name, precision="city", km=km, city=town)
+    assert confirm_all(towns) == 2 and numbers(towns) == {"South": "1", "North": "2"}
+
+
 def test_operator_comes_before_the_name_of_the_facility(tmp_path: Path) -> None:
     db = atlas_db(tmp_path)
     other = north(1.0, "2", **{"Company Name": "Somebody Else", "Facility Name": "Acme"})
