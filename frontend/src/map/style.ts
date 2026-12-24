@@ -114,6 +114,17 @@ export function siteLevel(
   return levels.includes("serious") ? "serious" : levels.includes("worrying") ? "worrying" : "";
 }
 
+/** Where an event is drawn: nowhere when the ring of its site already tells it (« ring »), as a dot at the corner of the
+ * icon of a site at the same place, or as a dot of its own. */
+export function eventSpot(
+  event: { lat: number; lon: number; node_keys: string[]; level: Level | "" },
+  sites: { node_key: string | null; lat: number; lon: number }[],
+): "ring" | "corner" | "alone" {
+  const here = sites.filter((s) => Math.abs(s.lat - event.lat) < 0.01 && Math.abs(s.lon - event.lon) < 0.01);
+  if (event.level && here.some((s) => s.node_key !== null && event.node_keys.includes(s.node_key))) return "ring";
+  return here.length > 0 ? "corner" : "alone";
+}
+
 export const MODE_DASH: Record<string, "sea" | "solid" | "dotted"> = {
   sea: "sea",
   river: "sea",

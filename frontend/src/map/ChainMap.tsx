@@ -9,8 +9,8 @@ import {
   counts,
   countryOpacity,
   EVENT_LOOK,
+  eventSpot,
   FLOW,
-  GREY,
   KIND,
   kindLabel,
   kindOf,
@@ -116,11 +116,23 @@ function svgSquare(fill: string, stroke: string, width: number, dashed: boolean)
   return svg;
 }
 
-/** The disc under a site's icon or an event's letter: same size for both. */
+/** The disc under a site's icon. */
 function disc(fill: string, stroke: string, width: number, dashed: boolean): SVGElement {
   const svg = svgNode("svg", { viewBox: "-2 -2 28 28", width: "28", height: "28", "aria-hidden": "true" });
   const circle = svgNode("circle", { cx: "12", cy: "12", r: String(13.9 - width / 2), fill, stroke, "stroke-width": String(width) });
   if (dashed) circle.setAttribute("stroke-dasharray", "3.4 2.2");
+  svg.appendChild(circle);
+  return svg;
+}
+
+/** An event: a small dot without a sign, half the size of a site, filled, hollow or dashed after its state. */
+function eventDot(status: string): SVGElement {
+  const look = EVENT_LOOK[status] ?? EVENT_LOOK.early;
+  const svg = svgNode("svg", { class: "map-dot", viewBox: "0 0 14 14", "aria-hidden": "true" });
+  const circle = look.filled
+    ? svgNode("circle", { cx: "7", cy: "7", r: "6.2", fill: look.color, stroke: OUTLINE, "stroke-width": "1.5" })
+    : svgNode("circle", { cx: "7", cy: "7", r: "5.6", fill: "#FFFFFF", stroke: look.color, "stroke-width": "2.4" });
+  if (look.dashed) circle.setAttribute("stroke-dasharray", "3.2 1.9");
   svg.appendChild(circle);
   return svg;
 }
@@ -152,16 +164,10 @@ function siteMarker(kind: SiteKind, approximate: boolean, mine: boolean): HTMLBu
 }
 
 function eventMarker(e: MapEvent): HTMLButtonElement {
-  const look = EVENT_LOOK[e.status] ?? EVENT_LOOK.early;
   const button = document.createElement("button");
   button.type = "button";
   button.className = "map-marker event";
-  const svg = look.filled ? disc(look.color, OUTLINE, 1.5, look.dashed) : disc("#FFFFFF", look.color, 2.5, look.dashed);
-  const fill = look.filled ? "#FFFFFF" : look.color === GREY ? "#3D3D3D" : VERMILION;
-  const text = svgNode("text", { x: "12", y: "17.4", "text-anchor": "middle", "font-size": "15", "font-weight": "700", fill });
-  text.textContent = e.status === "ongoing" ? "!" : e.letter;
-  svg.appendChild(text);
-  button.appendChild(svg);
+  button.appendChild(eventDot(e.status));
   return button;
 }
 
@@ -214,8 +220,10 @@ function lines(rows: string[]): HTMLElement {
   return box;
 }
 
+const currentEvents = (n: MapNode, events: MapEvent[]) => events.filter((e) => e.node_keys.includes(n.node_key) && e.status !== "ended");
+
 function nodeRows(n: MapNode, events: MapEvent[]): string[] {
-  const current = events.filter((e) => e.node_keys.includes(n.node_key) && e.status !== "ended");
+  const current = currentEvents(n, events);
   return [
     clip(n.name, 80),
     `${kindLabel(n)}${n.product ? ` · ${clip(n.product, 60)}` : ""}`,
@@ -223,7 +231,7 @@ function nodeRows(n: MapNode, events: MapEvent[]): string[] {
     n.global_share_pct !== null ? `Part mondiale : ${n.global_share_pct} %` : "Part mondiale inconnue",
     `Confiance : ${CONFIDENCE[n.confidence]}`,
     `Position : ${COORD_SOURCE[n.coord_source]}${n.added_by === "goulot" ? " · route probable, ajoutée par Goulot" : ""}`,
-    current.length ? `Événements : ${current.map((e) => `${e.letter} ${clip(e.title, 50)}${e.level ? ` (${LEVEL[e.level]})` : ""}`).join(" ; ")}` : "Aucun événement en cours",
+    current.length ? `Événements : ${current.map((e) => `${e.letter} ${clip(e.title, 50)} (${e.status_label.toLowerCase()}${e.level ? `, ${LEVEL[e.level]}` : ""})`).join(" ; ")}` : "Aucun événement en cours",
   ];
 }
 
@@ -360,17 +368,30 @@ export function ChainMap(props: {
       });
       if (picked && pickKey(picked) === pickKey(pick)) el.classList.add("selected");
     };
-    const placed: [number, number][] = [];
+    const nodes = data.nodes.filter((n) => {
+      const key = legendOf(n);
+      return !key || !hidden.has(key);
+    });
+    const events = hidden.has("event")
+      ? []
+      : data.events.flatMap((e) => (e.lat === null || e.lon === null ? [] : [{ e, lat: e.lat, lon: e.lon, spot: eventSpot({ ...e, lat: e.lat, lon: e.lon }, [...nodes, ...(props.mine ?? [])]) }]));
+    // Picked in the list, an event told by the ring of its sites is shown on them.
+    const told = events.find(({ e, spot }) => spot === "ring" && picked?.kind === "event" && picked.id === e.id)?.e;
     const add = (el: HTMLButtonElement, lon: number, lat: number, label: string, rows: string[], pick: Picked, offset: [number, number] = [0, 0]) => {
       wire(el, lon, lat, label, rows, pick);
-      placed.push([lon, lat]);
       markers.push(new maplibregl.Marker({ element: el, offset }).setLngLat([lon, lat]).addTo(map));
     };
     // Unticking « Événement » also takes the rings away: whoever dislikes the blink can stop it.
     const levelOf = (n: MapNode | undefined): Level | "" => (n && !hidden.has("event") ? siteLevel(n, data.events, data.zones) : "");
-    for (const n of data.nodes) {
-      const key = legendOf(n);
-      if (key && hidden.has(key)) continue;
+    const addEvent = ({ e, lat, lon, spot }: (typeof events)[number]) => {
+      const el = eventMarker(e);
+      if (e.level && spot === "alone") el.classList.add("ringed", e.level);
+      const label = `Événement ${e.letter}, ${e.status_label}${e.level ? `, ${LEVEL[e.level]}` : ""} : ${clip(e.title, 80)}`;
+      add(el, lon, lat, label, eventRows(e), { kind: "event", id: e.id }, spot === "corner" ? [-12, -12] : undefined);
+    };
+    // Drawn first, a lone event never covers the icon of a site; at its corner, it is above it.
+    events.filter(({ spot }) => spot === "alone").forEach(addEvent);
+    for (const n of nodes) {
       const approximate = n.coord_source === "country" || n.coord_source === "none";
       const inZones = data.zones.filter((z) => n.exposed_by.includes(z.id));
       const rows = [...nodeRows(n, data.events), ...(inZones.length ? [`Dans une zone d'alerte : ${inZones.map((z) => z.label).join(" ; ")}`] : [])];
@@ -378,6 +399,7 @@ export function ChainMap(props: {
       const level = levelOf(n);
       if (level) el.classList.add("ringed", level);
       else if (inZones.length) el.classList.add("exposed");
+      if (told?.node_keys.includes(n.node_key)) el.classList.add("selected");
       add(el, n.lon, n.lat, `${rows[0]}, ${rows[1]}${level ? `, événement ${LEVEL[level]}` : ""}${inZones.length ? ", dans une zone d'alerte" : ""}`, rows, { kind: "node", key: n.node_key });
     }
     for (const s of props.mine ?? []) {
@@ -405,18 +427,7 @@ export function ChainMap(props: {
       }
       markers.push(new maplibregl.Marker({ element: column, anchor: "left", offset: [18, 0] }).setLngLat([group[0].lon, group[0].lat]).addTo(map));
     }
-    if (!hidden.has("event")) {
-      for (const e of data.events) {
-        if (e.lat === null || e.lon === null) continue;
-        // An event known only by its site has that site's position: drawn at the top left of its icon, which carries the
-        // ring (« moi » is at the top right, the zone labels start on the right).
-        const onSite = placed.some(([lon, lat]) => Math.abs(lon - e.lon!) < 0.01 && Math.abs(lat - e.lat!) < 0.01);
-        const el = eventMarker(e);
-        if (e.level && !onSite) el.classList.add("ringed", e.level);
-        const label = `Événement ${e.letter}, ${e.status_label}${e.level ? `, ${LEVEL[e.level]}` : ""} : ${clip(e.title, 80)}`;
-        add(el, e.lon, e.lat, label, eventRows(e), { kind: "event", id: e.id }, onSite ? [-18, -18] : undefined);
-      }
-    }
+    events.filter(({ spot }) => spot === "corner").forEach(addEvent);
     return () => {
       tip.remove();
       markers.forEach((m) => m.remove());
@@ -442,7 +453,19 @@ export function ChainMap(props: {
       return next;
     });
 
-  const detail = picked ? <Detail picked={picked} data={data} mine={props.mine ?? []} onClose={() => setPicked(null)} onShowInGraph={props.onShowInGraph} /> : null;
+  const detail = picked ? (
+    <Detail
+      picked={picked}
+      data={data}
+      mine={props.mine ?? []}
+      onClose={() => setPicked(null)}
+      onEvent={(id) => {
+        setPicked({ kind: "event", id });
+        props.onEvent?.(id);
+      }}
+      onShowInGraph={props.onShowInGraph}
+    />
+  ) : null;
 
   return (
     <div className="chain-map">
@@ -485,7 +508,7 @@ function LegendSwatch(props: { k: LegendKey | "me"; kinds: SiteKind[] }) {
     if (!el) return;
     if (kinds) el.replaceChildren(...kinds.split(" ").map((k) => siteDisc(k as SiteKind, false, false)));
     else if (props.k === "me") el.replaceChildren(siteDisc("plant", false, true));
-    else if (props.k === "event") el.replaceChildren(disc(VERMILION, OUTLINE, 1.5, false));
+    else if (props.k === "event") el.replaceChildren(eventDot("ongoing"));
     else if (props.k === "zone" || props.k === "hotspot") el.replaceChildren(svgSquare("#F7D4BC", VERMILION, 2, props.k === "hotspot"));
     else if (props.k === "country") el.replaceChildren(svgSquare("#7FB2D6", "#7FB2D6", 1, false));
     else {
@@ -497,15 +520,17 @@ function LegendSwatch(props: { k: LegendKey | "me"; kinds: SiteKind[] }) {
   return <span className="map-swatch" ref={ref} aria-hidden="true" />;
 }
 
-function Detail(props: { picked: Picked; data: MapData; mine: MineSite[]; onClose: () => void; onShowInGraph?: (key: string) => void }) {
+function Detail(props: { picked: Picked; data: MapData; mine: MineSite[]; onClose: () => void; onEvent: (id: string) => void; onShowInGraph?: (key: string) => void }) {
   const { picked, data } = props;
   let rows: string[] = [];
   let nodeKey: string | null = null;
+  let events: MapEvent[] = [];
   if (picked.kind === "node") {
     const n = data.nodes.find((x) => x.node_key === picked.key);
     if (n) {
       rows = nodeRows(n, data.events);
       nodeKey = n.node_key;
+      events = currentEvents(n, data.events);
     }
   } else if (picked.kind === "event") {
     const e = data.events.find((x) => x.id === picked.id);
@@ -530,6 +555,11 @@ function Detail(props: { picked: Picked; data: MapData; mine: MineSite[]; onClos
             Voir dans le graphe
           </button>
         )}
+        {events.map((e) => (
+          <button key={e.id} onClick={() => props.onEvent(e.id)}>
+            Voir l'événement {e.letter}
+          </button>
+        ))}
         <button onClick={props.onClose} autoFocus>
           Fermer
         </button>

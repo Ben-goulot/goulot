@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { GLYPH } from "./icons";
-import { counts, countryOpacity, EVENT_LOOK, KIND, kindLabel, kindOf, kindsShown, LEGEND, LEVEL, loadHidden, ROLE_KIND, saveHidden, siteLevel, VERMILION } from "./style";
+import { counts, countryOpacity, EVENT_LOOK, eventSpot, KIND, kindLabel, kindOf, kindsShown, LEGEND, LEVEL, loadHidden, ROLE_KIND, saveHidden, siteLevel, VERMILION } from "./style";
 
 /** WCAG contrast ratio of two #RRGGBB colors. */
 function contrast(a: string, b: string): number {
@@ -75,6 +75,15 @@ describe("map conventions", () => {
     expect(level("plant_a", ["event:E2:own"])).toBe("serious");
     expect(level("plant_d", ["strait:x"])).toBe(""); // a world hot spot has no severity: its dashed outline stays
     expect(level("plant_d", ["event:unknown:own"])).toBe("");
+  });
+  it("draws no event where the ring of its site already tells it", () => {
+    const sites = [{ node_key: "plant_a", lat: 47.2, lon: 1.2 }, { node_key: "port_b", lat: 52.4, lon: 4.1 }];
+    const spot = (lat: number, lon: number, node_keys: string[], level: "serious" | "worrying" | "") => eventSpot({ lat, lon, node_keys, level }, sites);
+    expect(spot(47.2, 1.2, ["plant_a"], "serious")).toBe("ring");
+    expect(spot(47.2, 1.2, ["plant_a"], "")).toBe("corner"); // a minor event has no ring: a dot at the corner of the icon
+    expect(spot(52.4, 4.1, ["plant_a"], "serious")).toBe("corner"); // on a site it does not touch: that ring would not tell it
+    expect(spot(41.2, 14.2, ["plant_a"], "serious")).toBe("alone"); // it has its own position
+    expect(eventSpot({ lat: 47.2, lon: 1.2, node_keys: ["plant_a"], level: "serious" }, [])).toBe("alone"); // its site is hidden
   });
   it("says the level in words, since red and orange look alike to some", () => {
     expect(LEVEL.serious).toBe("grave");

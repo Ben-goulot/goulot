@@ -164,6 +164,10 @@ button:disabled { opacity: 0.55; cursor: default; }
 .ringed.serious { --ring: #ff1f3d, #ff7d55, #c4002a, #ff4f9e, #a8001f, #ff5533, #ff1f3d; --ring-width: 5px; }
 .ringed.worrying { --ring: #ff9100, #ffc53d, #ef6c00, #ffa877, #e07800, #ffb300, #ff9100; --ring-width: 4px; }
 .map-marker.ringed:focus-visible, .map-marker.ringed.selected { outline-offset: 5px; background: transparent; }
+.map-marker.event { width: 24px; height: 24px; }
+.map-marker.event.ringed::before { inset: 0; }
+.map-dot { width: 14px; height: 14px; }
+.map-swatch .map-dot { width: 14px; height: 14px; margin: 4px; }
 .map-ring { position: relative; width: 12px; height: 12px; margin: 5px; }
 @keyframes ring-blink { 50% { opacity: 0.2; } }
 @keyframes ring-turn { to { transform: rotate(1turn); } }
