@@ -109,11 +109,16 @@ def cmd_panic(settings: Settings, _: argparse.Namespace) -> None:
     if settings.db_path.exists():
         revoke_everything(_db(settings))
         print("✅ Sessions, liens de connexion et jetons de coffre révoqués ; coffre fermé.")
+    map_key = ""  # told by the map's base, not the keychain: a keychain prompt must never get in the way here
+    if settings.atlas_db_path.exists():
+        map_key = ("   Révoquez aussi celle de la carte mondiale (espace « goulot-carte »), créez-en une nouvelle au "
+                   "même endroit\n   et lancez « ./bin/goulot atlas set-key ».\n")
     print(
         "\nÀ faire maintenant :\n"
         "1. Si vous avez lancé le serveur à la main : arrêtez-le (Ctrl+C dans son onglet du Terminal).\n"
         "2. Révoquez la clé API Anthropic : https://platform.claude.com/settings/keys\n"
         "   puis créez-en une nouvelle dans l'espace de travail « goulot » et lancez « goulot setup ».\n"
+        f"{map_key}"
         "3. Si vous en avez un : révoquez le jeton GitHub (https://github.com/settings/tokens).\n"
         "4. Si vous utilisez Telegram : envoyez /revoke à @BotFather pour changer le jeton du bot.\n"
         "5. Si la clé de signature des mises à jour est en cause : aucune version signée ne peut l'écarter.\n"

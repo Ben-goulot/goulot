@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import sys
 from collections.abc import Iterator
 from pathlib import Path
@@ -132,3 +133,28 @@ def test_other_commands_run_without_the_map(settings: Settings, monkeypatch: pyt
     monkeypatch.setitem(sys.modules, "goulot.cli.atlas", None)  # importing it now raises ImportError
     cli.main(["backup"])
     assert "Sauvegarde écrite" in capsys.readouterr().out
+
+
+STEP_2_END = "dans l'espace de travail « goulot » et lancez « goulot setup ».\n"
+MAP_KEY_STEP = ("   Révoquez aussi celle de la carte mondiale (espace « goulot-carte »), créez-en une nouvelle au même "
+                "endroit\n   et lancez « ./bin/goulot atlas set-key ».\n")
+
+
+def _panic(settings: Settings, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> str:
+    monkeypatch.setattr("goulot.updater.system.stop_agents", lambda: [])  # never the real launch agents
+    cli.cmd_panic(settings, argparse.Namespace())
+    return capsys.readouterr().out
+
+
+def test_panic_without_a_map_names_the_app_key_only(settings: Settings, monkeypatch: pytest.MonkeyPatch,
+                                                    capsys: pytest.CaptureFixture[str]) -> None:
+    out = _panic(settings, monkeypatch, capsys)
+    assert STEP_2_END + "3. Si vous en avez un" in out and "goulot-carte" not in out
+
+
+def test_panic_with_a_map_also_names_the_map_key(settings: Settings, monkeypatch: pytest.MonkeyPatch,
+                                                 capsys: pytest.CaptureFixture[str]) -> None:
+    settings.atlas_db_path.parent.mkdir(parents=True)
+    settings.atlas_db_path.touch()
+    out = _panic(settings, monkeypatch, capsys)
+    assert STEP_2_END + MAP_KEY_STEP + "3. Si vous en avez un" in out

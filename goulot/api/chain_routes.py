@@ -384,6 +384,6 @@ def build_router(ctx: AppContext) -> APIRouter:
     @router.get("/llm/spend")
     def llm_spend() -> dict[str, dict[str, float]]:
         return {b: {"spent_usd": round(ctx.budget.spent(b), 4), "cap_usd": ctx.budget.cap(b)}
-                for b in BUDGETS if b != "dev"}
+                for b in BUDGETS if b not in ("dev", "atlas")}
 
     return router

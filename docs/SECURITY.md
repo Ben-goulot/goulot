@@ -69,7 +69,7 @@ Ajuste la CSP seulement si MapLibre l'exige, en le justifiant dans `docs/DECISIO
 
 ### Secrets
 
-- Stockés par `keyring` dans le trousseau macOS, service `goulot` : clé API Anthropic, jeton du bot Telegram, mot de passe SMTP, clés NASA FIRMS, EIA, UN Comtrade et BLS (et, facultatives, celle de FRED et, si le quota sans clé ne suffit pas, celle des douanes américaines), et le jeton GitHub de lecture si le dépôt est privé, sur le Mac qui construit la carte mondiale, la clé API de son espace de travail à part (`anthropic_atlas`).
+- Stockés par `keyring` dans le trousseau macOS, service `goulot` : clé API Anthropic, jeton du bot Telegram, mot de passe SMTP, clés NASA FIRMS, EIA, UN Comtrade et BLS (et, facultatives, celle de FRED et, si le quota sans clé ne suffit pas, celle des douanes américaines), et le jeton GitHub de lecture si le dépôt est privé ; sur le Mac qui construit la carte mondiale, aussi la clé API de son espace de travail à part (`anthropic_atlas`).
 - La copie de secours de la clé de signature est dans un élément séparé (`goulot-signing`), hors du service `goulot`, que l'app ne lit jamais (voir `docs/UPDATES.md`).
 - `goulot setup` demande les secrets en saisie masquée (`getpass`), les teste, puis les enregistre. Rien n'est jamais affiché en entier : au plus les 4 derniers caractères.
 - Point d'attention : macOS associe l'accès au trousseau au programme qui le demande. Vérifie qu'une mise à jour de l'app, donc un nouvel environnement Python, ne redéclenche pas une demande d'autorisation qui bloquerait l'updater ou la veille la nuit (éléments `goulot` et `goulot-vault`). Le contournement par `/usr/bin/security` est interdit pour `goulot-vault` (section « Coffre et chiffrement »). Si c'est le cas, passe par `/usr/bin/security` avec une liste d'accès dédiée, et documente le choix.
@@ -158,4 +158,4 @@ Chaque test est écrit dans sa phase et doit vraiment exercer le contrôle : pas
 
 ## En cas de doute : `goulot panic`
 
-Arrête la veille et l'updater, ferme le coffre, révoque toutes les sessions et tous les jetons de coffre, renouvelle le secret de session, puis affiche les liens pour révoquer la clé Anthropic, le jeton GitHub éventuel et le jeton du bot Telegram (commande `/revoke` de BotFather), et la procédure de remplacement de la clé de signature.
+Arrête la veille et l'updater, ferme le coffre, révoque toutes les sessions et tous les jetons de coffre, renouvelle le secret de session, puis affiche les liens pour révoquer la clé Anthropic (sur un Mac qui a une carte, celle de la carte est nommée aussi), le jeton GitHub éventuel et le jeton du bot Telegram (commande `/revoke` de BotFather), et la procédure de remplacement de la clé de signature.

@@ -535,7 +535,7 @@ def test_routes_add_quote_reconstruct_validate(client: TestClient, ctx: AppConte
     assert client.post(f"/api/materials/{mid}/validate", json={}, headers=h).json() == {"ok": True}
     assert client.get(f"/api/materials/{mid}").json()["status"] == "validated"
     spend = client.get("/api/llm/spend").json()
-    assert spend["reconstruction"]["spent_usd"] > 0 and "dev" not in spend
+    assert spend["reconstruction"]["spent_usd"] > 0 and set(spend) == {"watch", "reconstruction"}
 
 
 def test_recorded_fixtures_meet_phase_2_criteria(ctx: AppContext) -> None:
