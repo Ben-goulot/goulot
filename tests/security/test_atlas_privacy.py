@@ -2,14 +2,20 @@
 
 from __future__ import annotations
 
+import json
 import shutil
 import subprocess
 
 import pytest
 
-from goulot.atlas import store
+from goulot.api.context import AppContext
+from goulot.atlas import research, store
+from goulot.db.connection import set_setting
+from goulot.llm.batch import ReplayBatchBackend
 from goulot.net.allowlist import load_allowlist
-from goulot.settings import CONFIG_DIR, REPO_ROOT
+from goulot.settings import CONFIG_DIR, REPO_ROOT, Settings
+from tests.atlas_helpers import NOW
+from tests.private_fixtures import CANARIES, raw_contains_canary, with_my_chain
 
 
 def test_private_folder_never_tracked() -> None:
@@ -34,3 +40,32 @@ def test_map_hosts_never_enter_the_watch_list(monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setattr(store, "atlas_config", lambda: listed)
     assert store.map_allowlist().hosts == {"map-only.example"}
     assert not load_allowlist(CONFIG_DIR).allows("map-only.example")
+
+
+def test_atlas_prompts_never_contain_private_canaries(ctx: AppContext, settings: Settings,
+                                                      monkeypatch: pytest.MonkeyPatch) -> None:
+    """Materials, Ma chaîne and settings live in the app's base, which the map's commands never open."""
+    from goulot.cli import atlas as atlas_cli
+    from goulot.cli import main as cli
+    from tests.test_atlas_research import prepare, put_report
+
+    with_my_chain(ctx)
+    material, setting = "CANARI-MATIERE-7f3a", "CANARI-REGLAGE-9c1b"
+    with ctx.db.transaction() as conn:
+        set_setting(conn, "alert_channel", setting)
+        conn.execute("INSERT INTO materials (id, name, cas, status, created_at, updated_at) VALUES "
+                     "('m-canari', ?, '50-00-0', 'draft', ?, ?)", (material, store.timestamp(NOW), store.timestamp(NOW)))
+    private = [material, setting, *CANARIES]
+    prepare(settings)
+    put_report(settings)
+    backend = ReplayBatchBackend()
+    monkeypatch.setattr(atlas_cli, "_batch_backend", lambda _: backend)
+    monkeypatch.setattr("builtins.input", lambda _: "o")
+    for action in (["next"], ["export"]):
+        atlas_cli.cmd_atlas(settings, cli.build_parser().parse_args(["atlas", *action]))
+    [[(_, params)]] = backend.batches.values()
+    written = [p.read_text(encoding="utf-8") for p in settings.atlas_dir.rglob("*") if p.is_file()]
+    assert len(written) > 3
+    for text in (json.dumps(params, ensure_ascii=False), research.load_brief_template(), *written):
+        assert not [c for c in private if c in text]
+        assert not raw_contains_canary(text)

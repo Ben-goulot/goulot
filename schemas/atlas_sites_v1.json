@@ -1,0 +1,352 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "sites",
+    "world_total",
+    "inputs",
+    "substitutes",
+    "country_shares"
+  ],
+  "properties": {
+    "sites": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "known_id",
+          "name",
+          "kind",
+          "operator",
+          "group",
+          "legal_names",
+          "local_names",
+          "country_iso2",
+          "city",
+          "city_local",
+          "province",
+          "lat",
+          "lon",
+          "precision",
+          "status",
+          "start_year",
+          "end_year",
+          "registry_ids",
+          "refs",
+          "capacities"
+        ],
+        "properties": {
+          "known_id": {
+            "type": "string",
+            "description": "Numéro du site dans <known_sites> s'il y figure ; vide pour un nouveau site."
+          },
+          "name": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "description": "Une de : plant, refinery, mine, field, platform, export_terminal, liquefaction, lng_terminal, fsru, storage."
+          },
+          "operator": {
+            "type": "string"
+          },
+          "group": {
+            "type": "string",
+            "description": "Groupe qui contrôle l'exploitant."
+          },
+          "legal_names": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "local_names": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "description": "Nom dans l'écriture du pays."
+            }
+          },
+          "country_iso2": {
+            "type": "string",
+            "description": "Code ISO 3166-1 à deux lettres."
+          },
+          "city": {
+            "type": "string",
+            "description": "Ville, en alphabet latin."
+          },
+          "city_local": {
+            "type": "string",
+            "description": "La même ville dans l'écriture du pays (« 榆林 ») ; vide si le rapport ne la donne pas."
+          },
+          "province": {
+            "type": "string"
+          },
+          "lat": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "Seulement si le rapport publie des coordonnées."
+          },
+          "lon": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "precision": {
+            "type": "string",
+            "description": "Précision des coordonnées publiées : exact, city, region ou country ; vide sans coordonnées."
+          },
+          "status": {
+            "type": "string",
+            "description": "Une de : operating, idled, closed, project ; vide si le rapport ne dit rien de son état."
+          },
+          "start_year": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "end_year": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "registry_ids": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "registry",
+                "id"
+              ],
+              "properties": {
+                "registry": {
+                  "type": "string",
+                  "description": "Nom court du registre, en minuscules."
+                },
+                "id": {
+                  "type": "string",
+                  "description": "Numéro dans ce registre."
+                }
+              }
+            }
+          },
+          "refs": {
+            "$ref": "#/$defs/refs"
+          },
+          "capacities": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "value",
+                "low",
+                "high",
+                "unit",
+                "form",
+                "year",
+                "basis",
+                "process",
+                "refs"
+              ],
+              "properties": {
+                "value": {
+                  "type": [
+                    "number",
+                    "null"
+                  ],
+                  "description": "Chiffre publié ; null s'il est inconnu."
+                },
+                "low": {
+                  "type": [
+                    "number",
+                    "null"
+                  ],
+                  "description": "Borne basse d'une fourchette publiée."
+                },
+                "high": {
+                  "type": [
+                    "number",
+                    "null"
+                  ],
+                  "description": "Borne haute."
+                },
+                "unit": {
+                  "type": "string",
+                  "description": "Unité telle que le rapport l'écrit, en toutes lettres ou abrégée sans ambiguïté, avec sa période (« milliers de tonnes par an »). Vide si aucun chiffre."
+                },
+                "form": {
+                  "type": "string",
+                  "description": "Vide si le rapport ne précise pas la forme, sinon une de : contained_n, p2o5, h3po4, contained_li, lce, solution_50, solution_32, mixed_xylenes, other."
+                },
+                "year": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "description": "Année du chiffre ; null si inconnue."
+                },
+                "basis": {
+                  "type": "string",
+                  "description": "Une de : capacity, production, intake, storage, planned (annoncée ou en construction)."
+                },
+                "process": {
+                  "type": "string",
+                  "description": "Procédé ou matière première de l'usine pour ce produit (gaz, charbon, naphta…) ; vide si non publié."
+                },
+                "refs": {
+                  "$ref": "#/$defs/refs"
+                }
+              }
+            },
+            "description": "Capacités du produit demandé, et de lui seul."
+          }
+        }
+      }
+    },
+    "world_total": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "value",
+        "unit",
+        "form",
+        "year",
+        "basis",
+        "refs"
+      ],
+      "properties": {
+        "value": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Total mondial publié ; null sans chiffre."
+        },
+        "unit": {
+          "type": "string",
+          "description": "Unité telle que le rapport l'écrit, en toutes lettres ou abrégée sans ambiguïté, avec sa période (« milliers de tonnes par an »). Vide si aucun chiffre."
+        },
+        "form": {
+          "type": "string",
+          "description": "Vide si le rapport ne précise pas la forme, sinon une de : contained_n, p2o5, h3po4, contained_li, lce, solution_50, solution_32, mixed_xylenes, other."
+        },
+        "year": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "basis": {
+          "type": "string",
+          "description": "Une de : capacity (de préférence), production, intake, storage."
+        },
+        "refs": {
+          "$ref": "#/$defs/refs"
+        }
+      }
+    },
+    "inputs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "key",
+          "name",
+          "process",
+          "yield_t_per_t",
+          "refs"
+        ],
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "Clé de <product_keys> ; vide si l'intrant n'y figure pas."
+          },
+          "name": {
+            "type": "string"
+          },
+          "process": {
+            "type": "string"
+          },
+          "yield_t_per_t": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "Tonnes d'intrant par tonne de produit ; null si non publié."
+          },
+          "refs": {
+            "$ref": "#/$defs/refs"
+          }
+        }
+      }
+    },
+    "substitutes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "refs"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "refs": {
+            "$ref": "#/$defs/refs"
+          }
+        }
+      }
+    },
+    "country_shares": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "country_iso2",
+          "share_pct",
+          "year",
+          "refs"
+        ],
+        "properties": {
+          "country_iso2": {
+            "type": "string"
+          },
+          "share_pct": {
+            "type": "number",
+            "description": "De 0 à 100."
+          },
+          "year": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "refs": {
+            "$ref": "#/$defs/refs"
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "refs": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Renvois du rapport qui appuient cette entrée : « src1 », « src2 »…"
+    }
+  }
+}

@@ -19,6 +19,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+from goulot.chain.leadtimes import great_circle_km
 from goulot.collect.base import fold
 
 DATA_FILE = Path(__file__).resolve().parent.parent / "data" / "cities.json.gz"
@@ -29,6 +30,10 @@ KEPT_SCRIPTS = ("LATIN", "CJK", "HIRAGANA", "KATAKANA", "HANGUL")
 MAX_NAME = 60
 MAX_UNZIPPED = 40 * 1024 * 1024  # the text file is about 8 MB: anything far larger is refused (zip bomb)
 MAX_RESULTS = 12
+# A town name alone says nothing where these are concerned: the list knows no state (« Freeport » would be in the
+# State of New York).
+COUNTRIES_WITH_STATES = frozenset({"US", "CA"})
+SAME_PLACE_KM = 50
 
 
 @lru_cache(maxsize=1)
@@ -91,6 +96,23 @@ def _exact_row(place: str, country_iso2: str, cities: list[list[Any]] | None = N
 def exact(place: str, country_iso2: str, cities: list[list[Any]] | None = None) -> dict[str, Any] | None:
     row = _exact_row(place, country_iso2, cities)
     return _entry(row) if row else None
+
+
+def unique(place: str, country_iso2: str, cities: list[list[Any]] | None = None) -> dict[str, Any] | None:
+    """The town of that country bearing that name, main or alternate, only when every one that bears it lies within
+    50 km of it; never in the United States nor in Canada. A name alone is otherwise a trap: « Yulin » is a town in
+    Guangxi and another, 1,700 km away, in Shaanxi."""
+    rows = cities if cities is not None else _cities()
+    q = fold(place).strip()
+    if not rows or len(q) < 2 or country_iso2 in COUNTRIES_WITH_STATES:
+        return None
+    bearing = [r for r in rows if r[3] == country_iso2 and q in {fold(n) for n in (r[0], r[1], *r[2])}]
+    if not bearing:
+        return None
+    biggest = max(bearing, key=lambda r: r[6])
+    if any(great_circle_km(biggest[4], biggest[5], r[4], r[5]) > SAME_PLACE_KM for r in bearing):
+        return None
+    return _entry(biggest)
 
 
 def names(place: str, country_iso2: str, cities: list[list[Any]] | None = None) -> tuple[str, ...]:

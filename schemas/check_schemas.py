@@ -9,11 +9,16 @@ Turn this script into tests/test_schemas.py during phase 1.
 import json
 import re
 import sys
+from datetime import date
 from pathlib import Path
 
 from jsonschema import Draft202012Validator
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))  # the map's checks are the app's own: run as a script, the repository is not on it
+
+from goulot.atlas import research as atlas_research  # noqa: E402
+
 UNSUPPORTED = {
     "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf",
     "minLength", "maxLength", "maxItems", "uniqueItems", "patternProperties",
@@ -333,6 +338,25 @@ def check_cases(ex: dict, allowed_sources: set[str], expected_cas: str) -> None:
             fail(w, f"{cid}: source_ids not provided in the input: {sorted(unknown)}")
 
 
+def check_atlas_sites(ex: dict, refs: set[str], known_ids: set[int], today: str) -> None:
+    """The rules the map's import applies item by item (goulot/atlas/research.py)."""
+    year = date.fromisoformat(today).year
+    found = []
+    for site in ex["sites"]:
+        found.append(("site", atlas_research.site_problem(site, known_ids, refs, year)))
+        found += [("capacity", atlas_research.capacity_problem(c, refs, year)) for c in site["capacities"]]
+    if ex["world_total"]["value"] is not None:
+        found.append(("world_total", atlas_research.world_total_problem(ex["world_total"], refs, year)))
+    found += [("input", atlas_research.input_problem(i, refs)) for i in ex["inputs"]]
+    found += [("substitute", atlas_research.substitute_problem(i, refs)) for i in ex["substitutes"]]
+    found += [("country_share", atlas_research.share_problem(i, refs, year)) for i in ex["country_shares"]]
+    for what, problem in found:
+        if problem:
+            fail("atlas_sites example", f"{what}: {problem}")
+    for over in atlas_research.years_over_total([s for s in ex["country_shares"] if s["year"] is not None]):
+        fail("atlas_sites example", f"country shares of {over} add up to more than 105 %")
+
+
 def main() -> int:
     schemas, examples = {}, {}
     for path in sorted(HERE.glob("*.json")):
@@ -363,6 +387,7 @@ def main() -> int:
         "instruments": {"LME_CU_3M", "LME_CU_CASH_3M"},
         "commodities": {"copper"},
     })
+    check_atlas_sites(examples["atlas_sites_v1"], {"src1", "src2"}, {42}, "2026-12-23")
     check_digest(examples["digest_v1"])
     check_analyst(examples["analyst_v1"], {"E1", "E2", "X1"}, set(), "2026-11-08")
     check_cases(examples["historical_case_v1"], {"src1", "src2", "src3"}, "107-13-1")

@@ -1,0 +1,137 @@
+{
+  "sites": [
+    {
+      "known_id": "",
+      "name": "Usine de méthanol de Ningbo",
+      "kind": "plant",
+      "operator": "Example Chemical (Ningbo) Co.",
+      "group": "Example Group",
+      "legal_names": [
+        "Example Chemical (Ningbo) Co., Ltd."
+      ],
+      "local_names": [
+        "示例化工"
+      ],
+      "country_iso2": "CN",
+      "city": "Ningbo",
+      "city_local": "宁波",
+      "province": "Zhejiang",
+      "lat": null,
+      "lon": null,
+      "precision": "",
+      "status": "operating",
+      "start_year": 2012,
+      "end_year": null,
+      "registry_ids": [],
+      "refs": [
+        "src1",
+        "src2"
+      ],
+      "capacities": [
+        {
+          "value": 600,
+          "low": null,
+          "high": null,
+          "unit": "milliers de tonnes par an",
+          "form": "",
+          "year": 2025,
+          "basis": "capacity",
+          "process": "charbon",
+          "refs": [
+            "src1"
+          ]
+        },
+        {
+          "value": 200,
+          "low": null,
+          "high": null,
+          "unit": "kt/an",
+          "form": "",
+          "year": 2027,
+          "basis": "planned",
+          "process": "",
+          "refs": [
+            "src2"
+          ]
+        }
+      ]
+    },
+    {
+      "known_id": "42",
+      "name": "",
+      "kind": "",
+      "operator": "",
+      "group": "",
+      "legal_names": [],
+      "local_names": [],
+      "country_iso2": "",
+      "city": "",
+      "city_local": "",
+      "province": "",
+      "lat": null,
+      "lon": null,
+      "precision": "",
+      "status": "",
+      "start_year": null,
+      "end_year": null,
+      "registry_ids": [],
+      "refs": [
+        "src2"
+      ],
+      "capacities": [
+        {
+          "value": null,
+          "low": null,
+          "high": null,
+          "unit": "",
+          "form": "",
+          "year": 2025,
+          "basis": "capacity",
+          "process": "",
+          "refs": [
+            "src2"
+          ]
+        }
+      ]
+    }
+  ],
+  "world_total": {
+    "value": 180,
+    "unit": "millions de tonnes par an",
+    "form": "",
+    "year": 2025,
+    "basis": "capacity",
+    "refs": [
+      "src1"
+    ]
+  },
+  "inputs": [
+    {
+      "key": "",
+      "name": "charbon",
+      "process": "gazéification",
+      "yield_t_per_t": 1.5,
+      "refs": [
+        "src1"
+      ]
+    }
+  ],
+  "substitutes": [
+    {
+      "name": "éthanol",
+      "refs": [
+        "src2"
+      ]
+    }
+  ],
+  "country_shares": [
+    {
+      "country_iso2": "CN",
+      "share_pct": 60,
+      "year": 2025,
+      "refs": [
+        "src1"
+      ]
+    }
+  ]
+}

@@ -442,6 +442,9 @@ def build_parser() -> argparse.ArgumentParser:
     asub.add_parser("check-series", help="vérifie quelles séries de prix de la liste répondent (dans votre Terminal)")
     registries = asub.add_parser("registries", help="place les usines des registres officiels (dans votre Terminal)")
     registries.add_argument("--country", required=True, choices=["us", "ca", "au", "eu"], help="pays du registre")
+    nxt = asub.add_parser("next", help="importe et met en forme les rapports, écrit les consignes (dans votre "
+                                       "Terminal)")
+    nxt.add_argument("--count", type=int, help="nombre de consignes en attente (12 par défaut)")
     dev = sub.add_parser("dev", help="commandes de développement (dans votre Terminal)")
     dsub = dev.add_subparsers(dest="dev_action", required=True)
     rec = dsub.add_parser("record", help="reconstruction réelle d'un CAS de test, réponses IA enregistrées")

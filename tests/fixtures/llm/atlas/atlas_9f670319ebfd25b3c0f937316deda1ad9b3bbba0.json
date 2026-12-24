@@ -1,0 +1,21 @@
+{
+ "model": "claude-sonnet-5-5",
+ "response": {
+  "content": [
+   {
+    "text": "{\"sites\": [{\"known_id\": \"\", \"name\": \"Usine de méthanol de Ningbo\", \"kind\": \"plant\", \"operator\": \"Example Chemical (Ningbo) Co.\", \"group\": \"Example Group\", \"legal_names\": [], \"local_names\": [], \"country_iso2\": \"CN\", \"city\": \"Ningbo\", \"city_local\": \"宁波\", \"province\": \"Zhejiang\", \"lat\": null, \"lon\": null, \"precision\": \"\", \"status\": \"operating\", \"start_year\": 2012, \"end_year\": null, \"registry_ids\": [], \"refs\": [\"src1\", \"src2\"], \"capacities\": [{\"value\": 600, \"low\": null, \"high\": null, \"unit\": \"milliers de tonnes par an\", \"form\": \"\", \"year\": 2025, \"basis\": \"capacity\", \"process\": \"charbon\", \"refs\": [\"src1\", \"src2\"]}]}, {\"known_id\": \"\", \"name\": \"Usine de méthanol de Yulin\", \"kind\": \"plant\", \"operator\": \"Sample Coal Chemical\", \"group\": \"\", \"legal_names\": [], \"local_names\": [], \"country_iso2\": \"CN\", \"city\": \"Yulin\", \"city_local\": \"榆林\", \"province\": \"Shaanxi\", \"lat\": null, \"lon\": null, \"precision\": \"\", \"status\": \"operating\", \"start_year\": null, \"end_year\": null, \"registry_ids\": [], \"refs\": [\"src2\"], \"capacities\": []}], \"world_total\": {\"value\": 180, \"unit\": \"millions de tonnes par an\", \"form\": \"\", \"year\": 2025, \"basis\": \"capacity\", \"refs\": [\"src1\"]}, \"inputs\": [], \"substitutes\": [], \"country_shares\": []}",
+    "type": "text"
+   }
+  ],
+  "id": "msg_replay_atlas",
+  "model": "claude-sonnet-5-5",
+  "role": "assistant",
+  "stop_reason": "end_turn",
+  "type": "message",
+  "usage": {
+   "cache_creation_input_tokens": 1500,
+   "input_tokens": 3000,
+   "output_tokens": 900
+  }
+ }
+}
