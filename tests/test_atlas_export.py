@@ -59,7 +59,7 @@ def test_export_carries_the_checked_map(tmp_path: Path) -> None:
     assert data["lines"][0]["countries"] == ["FR", "DE"]
     assert (len(data["world_totals"]), len(data["inputs"]), len(data["substitutes"]),
             len(data["country_shares"])) == (1, 1, 1, 1)
-    assert data["shares"] == [] and data["flows"] == []
+    assert [s["product_key"] for s in data["shares"]] == ["methanol"] and data["flows"] == []
     methanol = next(p for p in data["products"] if p["key"] == "methanol")
     assert methanol["series"][0] == {"rank": 1, "source": "czce", "series": "EXAMPLE-EXCHANGE", "rhythm": "daily",
                                      "internal": True}  # identifiers, never a price

@@ -14,6 +14,8 @@ from typing import Any
 
 from jsonschema import Draft202012Validator
 
+from goulot.atlas import shares, store
+
 EXPORT_FORMAT = "atlas-export-1"
 FORMAT_FILE = Path(__file__).resolve().parent / "formats" / "export_v1.json"
 MAP_FILE = "carte.json"
@@ -42,6 +44,32 @@ def _rows(conn: Connection, sql: str) -> list[dict[str, Any]]:
                 item[column] = row[column]
         found.append(item)
     return found
+
+
+def _tenth(value: float | None) -> float | None:
+    return None if value is None else round(value, 1)
+
+
+def _shares(conn: Connection, keys: list[str]) -> list[dict[str, Any]]:
+    """One row per product that has a reference year: the document never depends on the day."""
+    rows = []
+    for key in keys:
+        year = shares.reference_year(conn, key)
+        if year is None:
+            continue
+        share = shares.product_share(conn, key, year)
+        found = shares.product_concentration(conn, key, year)
+        rows.append({**asdict(share), "placed_pct": _tenth(share.placed_pct),
+                     "unplaced_pct": _tenth(share.unplaced_pct), "top_country": found.top_country,
+                     "top_country_pct": _tenth(found.top_country_pct), "hhi": found.hhi,
+                     "concentration_basis": found.basis})
+    return rows
+
+
+def _notices(publishers: set[str]) -> list[str]:
+    """The mentions the licences ask for, wherever their positions are given."""
+    return [entry["attribution"] for entry in store.atlas_config()["sources"]
+            if "attribution" in entry and entry["publisher"] in publishers]
 
 
 def _document(conn: Connection) -> dict[str, Any]:
@@ -82,7 +110,7 @@ def _document(conn: Connection) -> dict[str, Any]:
                                     "FROM atlas_world_totals ORDER BY 1, 2, 3, 4, 5, 6, 7"),
         "lines": _rows(conn, "SELECT id, kind, name, operator, countries_json, geometry_json, capacity, unit, status, "
                              "registry_ids_json, source_id FROM atlas_lines ORDER BY id"),
-        "shares": [],  # computed from task 9
+        "shares": _shares(conn, [product["key"] for product in products]),
         "flows": [],
     }
     used = {link["source_id"] for link in links}
@@ -90,6 +118,7 @@ def _document(conn: Connection) -> dict[str, Any]:
         used |= {row["source_id"] for row in document[section]}
     document["sources"] = [s for s in _rows(conn, "SELECT id, url, publisher, reliability, read_on "
                                                   "FROM atlas_sources ORDER BY id") if s["id"] in used]
+    document["notices"] = _notices({s["publisher"] for s in document["sources"]})
     return document
 
 

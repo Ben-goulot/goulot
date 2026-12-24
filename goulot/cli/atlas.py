@@ -9,7 +9,7 @@ import sqlite3
 import sys
 from datetime import UTC, datetime
 
-from goulot.atlas import checks, store
+from goulot.atlas import checks, shares, store
 from goulot.atlas import export as atlas_export
 from goulot.atlas import series as atlas_series
 from goulot.atlas.products import load_products
@@ -31,6 +31,11 @@ SITE_STATES = (("pending", "à contrôler", "à contrôler"), ("ok", "validé", 
 REASONS = {"no_reliable_source": "aucune source fiable", "wrong_country": "mauvais pays",
            "far_offshore": "trop loin en mer", "unit_unknown": "capacité sans unité comparable"}
 MAX_FAILURE_LINES = 20
+# What a share is a share of, and where it is missing, as said to the user.
+SHARE_OF = {"capacity": "de la capacité mondiale", "production": "de la production mondiale",
+            "intake": "de la capacité de raffinage mondiale"}
+ZONE_LABELS = {"china": "la Chine", "asia_other": "l'Asie hors Chine", "middle_east": "le Moyen-Orient",
+               "europe": "l'Europe", "americas": "les Amériques", "rest_of_world": "le reste du monde"}
 
 
 def _require_folder(settings: Settings) -> None:
@@ -59,15 +64,47 @@ def _sync_products(settings: Settings) -> None:
               "prochain passage.")
 
 
+def _percent(value: float) -> str:
+    """One decimal at most, written the French way."""
+    return f"{value:.1f}".removesuffix(".0").replace(".", ",") + " %"
+
+
+def _share_line(found: shares.Coverage, name: str) -> str:
+    share, target = found.share, f"(objectif {found.target_pct} %)"
+    if share.placed_pct is None:
+        return f"{name} : part inconnue, pas de total mondial {target}"
+    line = f"{name} : {_percent(share.placed_pct)} {SHARE_OF[share.basis]} placée en {share.year} {target}"
+    return line + (f", il manque surtout {ZONE_LABELS[found.missing_zone]}" if found.missing_zone else "")
+
+
+def _share_lines(conn: sqlite3.Connection) -> list[str]:
+    """One line per product that has a target, then one for all the others."""
+    names = {r["key"]: json.loads(r["names_json"]).get("fr", r["key"]) for r in
+             conn.execute("SELECT key, names_json FROM atlas_products")}
+    lines, others, known = [], 0, 0
+    for found in shares.coverage_report(conn):
+        if found.target_pct is None:
+            others += 1
+            known += found.share.placed_pct is not None
+        else:
+            name = one_line(names[found.share.product_key], 80)
+            lines.append(_share_line(found, name[:1].upper() + name[1:]))
+    if others:
+        word = _several(others, "autre produit", "autres produits")
+        lines.append(f"{word} : {known} avec une part connue.")
+    return lines
+
+
 def _status(settings: Settings) -> None:
     with store.open_db(settings).connect() as conn:
         products = conn.execute("SELECT COUNT(*) FROM atlas_products").fetchone()[0]
         sources = conn.execute("SELECT COUNT(*) FROM atlas_sources").fetchone()[0]
         states = dict(conn.execute("SELECT check_state, COUNT(*) FROM atlas_sites WHERE merged_into IS NULL "
                                    "GROUP BY check_state").fetchall())
+        share_lines = _share_lines(conn)
     counts = [(states.get(state, 0), one, several) for state, one, several in SITE_STATES]
     sites = ", ".join(f"{n} {several if n > 1 else one}" for n, one, several in counts)
-    print(f"Produits : {products}\nSites : {sites}\nSources : {sources}\nPart placée : inconnue")
+    print("\n".join([f"Produits : {products}", f"Sites : {sites}", f"Sources : {sources}", *share_lines]))
 
 
 def _export(settings: Settings) -> None:

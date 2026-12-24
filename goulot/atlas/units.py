@@ -5,7 +5,8 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
+from sqlite3 import Row
 
 CANONICAL_UNITS = ("t/y", "b/d", "Mt/y", "bcm/y", "TWh")
 
@@ -105,3 +106,40 @@ def in_product_form(value: float, form: str, factors: Mapping[str, float]) -> fl
         return value
     factor = factors.get(form)
     return None if factor is None else value * factor
+
+
+def converted(value: float, row: Row, unit: str, factors: Mapping[str, float]) -> float | None:
+    """A quantity written in the form and unit of `row`, in the product's `unit` and retained form; None: never
+    added."""
+    in_form = in_product_form(value, row["form"], factors)
+    return None if in_form is None else to_canonical(in_form, row["unit"], unit)
+
+
+def _figure(row: Row, middle: bool) -> float | None:
+    """The value of a capacity row; of a range, its middle or its low end."""
+    if row["value"] is not None:
+        return float(row["value"])
+    if not middle:
+        return None if row["value_low"] is None else float(row["value_low"])
+    ends = [row[c] for c in ("value_low", "value_high") if row[c] is not None]
+    return sum(ends) / len(ends) if ends else None
+
+
+def site_amount(rows: Sequence[Row], unit: str, factors: Mapping[str, float], *, year: int | None,
+                middle: bool) -> float | None:
+    """What one site's rows for one product and basis say, in one year: the year nearest to `year` (a row without a
+    year last, a tie to the later one), or the latest one when `year` is None. The rows of one form add up; several
+    forms are the same figure written twice: the largest, never their sum. None: no figure."""
+    figures = [(row, amount) for row in rows if (amount := _figure(row, middle)) is not None]
+    if not figures:
+        return None
+
+    def rank(stated: int | None) -> tuple[bool, int, int]:
+        return stated is None, 0 if year is None or stated is None else abs(stated - year), -(stated or 0)
+
+    chosen = min((row["year"] for row, _ in figures), key=rank)
+    by_form: dict[str, float] = {}
+    for row, amount in figures:
+        if row["year"] == chosen and (value := converted(amount, row, unit, factors)) is not None:
+            by_form[row["form"]] = by_form.get(row["form"], 0) + value
+    return max(by_form.values(), default=None)

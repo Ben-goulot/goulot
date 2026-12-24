@@ -17,7 +17,7 @@ from urllib.parse import urlsplit
 
 from goulot.atlas import store
 from goulot.atlas.names import COUNTRY_NAMES_FILE, _singular, distinctive, same_company
-from goulot.atlas.units import in_product_form, to_canonical
+from goulot.atlas.units import converted, site_amount
 from goulot.chain.geo import country_at, near_country
 from goulot.chain.leadtimes import great_circle_km
 from goulot.collect.base import fold
@@ -312,35 +312,15 @@ def check_totals(placed: float, world: float | None) -> str | None:
     return "over_world_total" if world and placed > OVER_TOTAL * world else None
 
 
-def _converted(value: float, row: Row, product_unit: str, factors_json: str) -> float | None:
-    """A quantity of `row` in the product's unit and retained form; None: never added."""
-    in_form = in_product_form(value, row["form"], json.loads(factors_json))
-    return None if in_form is None else to_canonical(in_form, row["unit"], product_unit)
-
-
-def _site_amount(rows: list[Row], product: Row) -> float:
-    """A site's latest year with a figure (a range counts its low end). The forms of one year are the same figure
-    written twice: the largest, never their sum."""
-    figures = [(r, amount) for r in rows
-               if (amount := r["value"] if r["value"] is not None else r["value_low"]) is not None]
-    latest = max((r["year"] or 0 for r, _ in figures), default=0)
-    by_form: dict[str, float] = {}
-    for row, amount in figures:
-        if (row["year"] or 0) != latest:
-            continue
-        if (value := _converted(amount, row, product["unit"], product["form_factors_json"])) is not None:
-            by_form[row["form"]] = by_form.get(row["form"], 0) + value
-    return max(by_form.values(), default=0.0)
-
-
 def _over_total(conn: Connection, counted: set[int], twins: Mapping[int, set[int]]) -> tuple[str, ...]:
     """The products whose placed capacity passes the published world total of the same nature. `counted`: the sites
     that may count; of a duplicate pair, only the first."""
     found = []
     for product in conn.execute("SELECT key, unit, form_factors_json FROM atlas_products ORDER BY key").fetchall():
+        factors = json.loads(product["form_factors_json"])
         worlds: dict[str, tuple[int, float]] = {}  # nature -> the latest year, its largest figure
         for total in conn.execute("SELECT * FROM atlas_world_totals WHERE product_key = ?", (product["key"],)):
-            value = _converted(total["value"], total, product["unit"], product["form_factors_json"])
+            value = converted(total["value"], total, product["unit"], factors)
             if value is not None:
                 worlds[total["basis"]] = max(worlds.get(total["basis"], (0, 0.0)), (total["year"], value))
         for basis, (_, world) in worlds.items():
@@ -351,7 +331,7 @@ def _over_total(conn: Connection, counted: set[int], twins: Mapping[int, set[int
                     sites.setdefault(row["site_id"], []).append(row)
             placed: dict[int, float] = {}
             for number, rows in sites.items():
-                amount = _site_amount(rows, product)
+                amount = site_amount(rows, product["unit"], factors, year=None, middle=False)
                 if amount and not twins.get(number, set()) & placed.keys():
                     placed[number] = amount
             if check_totals(sum(placed.values()), world):
@@ -398,7 +378,8 @@ def _check_capacities(conn: Connection, names: Mapping[int, SiteView]) -> list[F
         kept = [n for n in notes if n.get("code") not in OWNED]
         trust = before["was"] if before else row["confidence"]
         amounts = [row[c] for c in ("value", "value_low", "value_high") if row[c] is not None]
-        if not amounts or _converted(amounts[0], row, row["product_unit"], row["form_factors_json"]) is not None:
+        factors = json.loads(row["form_factors_json"])
+        if not amounts or converted(amounts[0], row, row["product_unit"], factors) is not None:
             _write(conn, "atlas_capacities", row["id"], "ok", trust, kept)
             continue
         form = f", forme {row['form']}" if row["form"] else ""
@@ -420,12 +401,13 @@ def run_checks(conn: Connection, borders: list[dict[str, Any]] | None, now: date
         urls.setdefault(row["site_id"], []).append(row["url"])
     duplicates = find_duplicates([view for view, _ in sites])
     twins: dict[int, set[int]] = {}
-    pairs: dict[int, list[Issue]] = {}
+    pairs: dict[int, list[dict[str, Any]]] = {}
     for first, second, reason in duplicates:
         for one, other in ((first, second), (second, first)):
             twins.setdefault(one, set()).add(other)
             said = f"avec le site {other} ({DUPLICATE_REASONS[reason]})"
-            pairs.setdefault(one, []).append(Issue("probable_duplicate", said))
+            # `other`: what the shares read, never the French sentence.
+            pairs.setdefault(one, []).append({"code": "probable_duplicate", "detail": said, "other": other})
     words = product_words(conn)
     failures: list[Failure] = []
     ok, counted, contradicted, unknown = 0, set(), set(), 0
@@ -437,7 +419,7 @@ def run_checks(conn: Connection, borders: list[dict[str, Any]] | None, now: date
         if "contradiction" in codes:
             contradicted.add(view.id)
         unknown += "status_unknown" in codes
-        notes += [{"code": i.code, "detail": i.detail} for i in [*problems, *pairs.get(view.id, [])]]
+        notes += [{"code": i.code, "detail": i.detail} for i in problems] + pairs.get(view.id, [])
         trust = "low" if problems else confidence(mine, view.operator, view.group, words)
         _write(conn, "atlas_sites", view.id, "failed" if problems else "ok", trust, notes)
         failures += [Failure(i.code, view.id, view.name, view.country_iso2, i.detail) for i in problems]

@@ -15,7 +15,8 @@
     "world_totals",
     "lines",
     "shares",
-    "flows"
+    "flows",
+    "notices"
   ],
   "properties": {
     "format": {"const": "atlas-export-1"},
@@ -305,8 +306,49 @@
         }
       }
     },
-    "shares": {"type": "array", "maxItems": 0},
-    "flows": {"type": "array", "maxItems": 0}
+    "shares": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "product_key",
+          "year",
+          "basis",
+          "placed",
+          "world",
+          "world_year",
+          "unit",
+          "placed_pct",
+          "unplaced_pct",
+          "sites",
+          "set_aside",
+          "top_country",
+          "top_country_pct",
+          "hhi",
+          "concentration_basis"
+        ],
+        "properties": {
+          "product_key": {"type": "string"},
+          "year": {"type": "integer"},
+          "basis": {"type": "string"},
+          "placed": {"type": "number"},
+          "world": {"type": ["number", "null"]},
+          "world_year": {"type": ["integer", "null"]},
+          "unit": {"type": "string"},
+          "placed_pct": {"type": ["number", "null"]},
+          "unplaced_pct": {"type": ["number", "null"]},
+          "sites": {"type": "integer"},
+          "set_aside": {"type": "integer"},
+          "top_country": {"type": ["string", "null"]},
+          "top_country_pct": {"type": ["number", "null"]},
+          "hhi": {"type": ["integer", "null"]},
+          "concentration_basis": {"type": "string"}
+        }
+      }
+    },
+    "flows": {"type": "array", "maxItems": 0},
+    "notices": {"type": "array", "items": {"type": "string"}}
   },
   "$defs": {
     "coordinates": {"anyOf": [{"type": "number"}, {"type": "array", "items": {"$ref": "#/$defs/coordinates"}}]}
