@@ -1,6 +1,7 @@
 """Check the JSON schemas against Claude structured-output constraints and validate the examples.
 
-Usage: uv run python schemas/check_schemas.py   (needs the jsonschema package)
+Usage, from the repository: uv run python schemas/check_schemas.py
+(needs the project's environment: jsonschema, and the app's own package for the checks of the map's answers)
 
 The business checks below must also run on every real model output (goulot/llm/validate.py).
 Turn this script into tests/test_schemas.py during phase 1.

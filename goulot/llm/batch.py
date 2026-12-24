@@ -11,6 +11,7 @@ import json
 import logging
 import uuid
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -63,6 +64,32 @@ class AnthropicBatchBackend:
         return out
 
 
+class BatchGone(Exception):
+    """An ended batch whose answers can no longer be read."""
+
+
+class MapBatchBackend(AnthropicBatchBackend):
+    """The map's sendings are never retried by themselves (an answer lost on the way back would be paid twice); one
+    that was cut is looked for among the workspace's batches."""
+
+    def submit(self, requests: list[tuple[str, dict[str, Any]]]) -> str:
+        return AnthropicBatchBackend(self.client.with_options(max_retries=0)).submit(requests)
+
+    def results(self, batch_id: str) -> list[BatchResult]:
+        if not self.client.messages.batches.retrieve(batch_id).results_url:
+            raise BatchGone
+        return super().results(batch_id)
+
+    def recent(self, since: datetime) -> list[str]:
+        """The ids of the workspace's batches created since then."""
+        found = []
+        for entry in self.client.messages.batches.list(limit=100):  # the most recent first
+            if entry.created_at < since:
+                break
+            found.append(str(entry.id))
+        return found
+
+
 class ReplayBatchBackend:
     """Answers from recordings (`<directory>/<custom_id>.json`, same format as RecordingBackend) or a dict."""
 
@@ -78,6 +105,9 @@ class ReplayBatchBackend:
 
     def ended(self, batch_id: str) -> bool:
         return True
+
+    def recent(self, since: datetime) -> list[str]:
+        return list(self.batches)
 
     def _answer(self, custom_id: str) -> dict[str, Any] | None:
         if custom_id in self.responses:

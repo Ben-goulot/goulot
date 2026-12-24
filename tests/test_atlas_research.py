@@ -225,7 +225,7 @@ def test_contradiction_with_known_site_noted_not_overwritten(settings: Settings)
     assert all(n["source_id"] and n["batch_id"] for n in notes)
     assert [r["value"] for r in rows(db, "SELECT value FROM atlas_capacities ORDER BY id")] == [600, 700]
     [note] = json.loads(one(db, "SELECT issues_json FROM atlas_capacities ORDER BY id LIMIT 1"))
-    assert note["detail"] == "value : 600.0 kt/y / 800 kt/y" and report.capacities == 1
+    assert note["detail"] == "value : 600 kt/y / 800 kt/y" and report.capacities == 1
 
 
 def test_same_company_written_longer_is_no_contradiction(settings: Settings) -> None:
@@ -332,7 +332,7 @@ def test_next_zones_follow_published_shares(settings: Settings) -> None:
         assert research.next_zones(conn, product(settings, "methanol")) == ["china", "americas", "middle_east"]
     with db.transaction() as conn:
         conn.execute("INSERT INTO atlas_reports VALUES (?, 'methanol-china-2026-12-01.md', 'methanol', 'china', "
-                     "'imported', NULL, '', '2026-12-01')", ("cd" * 32,))
+                     "'imported', NULL, '', '{}', '2026-12-01')", ("cd" * 32,))
         assert research.next_zones(conn, product(settings, "methanol")) == ["americas", "middle_east"]
 
 
@@ -453,7 +453,7 @@ def test_next_rebuilds_the_map_from_structures_without_ai(settings: Settings, mo
     db = prepare(settings)
     with db.transaction() as conn:
         known = add_test_site(conn, name="Usine connue", country="CN")
-    cid = put_report(settings)
+    cid = put_report(settings, "Voir aussi l'usine dite connue.\n" + REPORT)
     said = site("Autre nom", known_id=str(known), city="Ningbo")
     backend = ReplayBatchBackend(responses={cid: message(output(site("Nouvelle"), said))})
     run_next(settings, monkeypatch, backend)

@@ -8,5 +8,6 @@ CREATE TABLE atlas_reports (
     state TEXT NOT NULL CHECK (state IN ('refused', 'submitted', 'structured', 'imported')),
     llm_batch_id TEXT,
     message TEXT NOT NULL DEFAULT '',
+    sent_json TEXT NOT NULL DEFAULT '{}',  -- the known sites sent with the request, by number
     recorded_at TEXT NOT NULL
 );

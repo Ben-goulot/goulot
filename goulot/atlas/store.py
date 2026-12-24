@@ -23,7 +23,7 @@ from goulot.db.backup import backup
 from goulot.db.connection import Database, utcnow
 from goulot.net.allowlist import Allowlist, normalize_host
 from goulot.pipeline.corroborate import config as reliability_config
-from goulot.pipeline.corroborate import domain_reliability
+from goulot.pipeline.corroborate import domain_reliability, publisher
 from goulot.security.fs import ensure_private_dir
 from goulot.settings import CONFIG_DIR, Settings
 
@@ -126,13 +126,21 @@ def map_allowlist() -> Allowlist:
     return Allowlist(host for source in atlas_config()["sources"] for host in source["hosts"])
 
 
-def source_reliability(url: str) -> float:
-    """The watch's reliability of the address, with the map's own domains on top."""
+def _own_domains() -> dict[str, float]:
+    """The map's domains, on top of the watch's lists."""
     cfg, classes = atlas_config(), reliability_config()["classes"]
     extra = {d: float(classes["official"]) for d in cfg["official_domains"]}
-    extra |= {d: float(classes["agency_specialized"]) for d in cfg["specialized_domains"]}
+    return extra | {d: float(classes["agency_specialized"]) for d in cfg["specialized_domains"]}
+
+
+def source_reliability(url: str) -> float:
+    """The watch's reliability of the address, with the map's own domains on top."""
     parts = urlsplit(url)
-    return domain_reliability(normalize_host(parts.hostname or ""), parts.path, extra)
+    return domain_reliability(normalize_host(parts.hostname or ""), parts.path, _own_domains())
+
+
+def source_publisher(url: str) -> str:
+    return publisher(normalize_host(urlsplit(url).hostname or ""), _own_domains())
 
 
 def timestamp(now: datetime) -> str:

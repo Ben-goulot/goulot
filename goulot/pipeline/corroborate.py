@@ -76,6 +76,18 @@ def press_group(domain: str) -> str:
     return ""
 
 
+def publisher(domain: str, extra: dict[str, float] | None = None) -> str:
+    """Who publishes under that domain: its press group, else the listed domain that gives its reliability, so that
+    two addresses of one publisher are not two publishers."""
+    domain = domain.lower().removeprefix("www.").removeprefix("m.")
+    if group := press_group(domain):
+        return group
+    cfg = config()
+    listed = [*(extra or {}), *cfg["official"]["domains"], *cfg["agency_specialized"]["domains"],
+              *cfg["general_press"]["domains"]]
+    return next((d for d in listed if _under(domain, d)), domain)
+
+
 def shingles(text: str, n: int = 5) -> set[str]:
     words = re.findall(r"[a-z0-9]+", fold(text))
     return {" ".join(words[i:i + n]) for i in range(max(len(words) - n + 1, 1))} if words else set()

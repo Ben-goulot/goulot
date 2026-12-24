@@ -7,22 +7,24 @@ import hashlib
 import json
 import os
 import re
+import sqlite3
 from dataclasses import dataclass, replace
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 import anthropic
+import httpx2
 
 from goulot.atlas import research, research_import, store, structuring
 from goulot.atlas.products import AtlasProduct, load_products
 from goulot.atlas.registries import ImportReport
-from goulot.atlas.text import count
+from goulot.atlas.text import count, one_line
 from goulot.atlas.zones import ZONES
 from goulot.cli.atlas import _product_names, _require_folder
 from goulot.db.connection import Database, utcnow
 from goulot.llm import batch
-from goulot.llm.batch import AnthropicBatchBackend, BatchBackend, BatchResult
+from goulot.llm.batch import BatchBackend, BatchGone, BatchResult, MapBatchBackend
 from goulot.llm.budget import Budget, BudgetExceeded, CircuitOpen
 from goulot.llm.client import AtlasKeyMissing, build_atlas_client
 from goulot.llm.validate import SchemaError, parse_json_output, validate_schema
@@ -35,31 +37,70 @@ from goulot.settings import Settings
 REPORT_NAME = re.compile(rf"(?P<key>[a-z0-9_]+)-(?P<zone>{'|'.join(ZONES)})-(?P<day>\d{{4}}-\d{{2}}-\d{{2}})\.md")
 
 
+# The API's clock and the Mac's may differ a little.
+CLOCK_MARGIN = timedelta(minutes=5)
+API_ERRORS = (anthropic.AnthropicError, httpx2.HTTPError)
+
+
+class MapBackend(BatchBackend, Protocol):
+    def recent(self, since: datetime) -> list[str]: ...
+
+
 @dataclass(frozen=True)
 class _Ready:
-    """A report that passes the checks, with its request."""
+    """A report that passes the checks, with its request and the known sites it holds."""
 
     file: str
     key: str
     zone: str
     sha256: str
     params: dict[str, Any]
+    sent: dict[str, Any]
 
 
-def _batch_backend(settings: Settings) -> BatchBackend:
+def _batch_backend(settings: Settings) -> MapBackend:
     """The Batch API on the map's own key; `AtlasKeyMissing` without it."""
-    return AnthropicBatchBackend(build_atlas_client(load_allowlist(settings.config_dir)))
+    return MapBatchBackend(build_atlas_client(load_allowlist(settings.config_dir)))
 
 
-def _set_report(db: Database, file: str, sha256: str, key: str, zone: str, state: str, batch_id: str | None = None,
-                message: str = "") -> None:
+def _shown(name: str) -> str:
+    """A file name comes from outside: printed on one line, cut."""
+    return one_line(name, 80)
+
+
+def _read(path: Path, quiet: bool = False) -> bytes | None:
+    """The content of a plain file of the folder. A link is never followed; anything else is said and skipped."""
+    if path.is_symlink():
+        problem = "c'est un lien"
+    elif not path.is_file():
+        problem = "ce n'est pas un fichier"
+    else:
+        try:
+            return path.read_bytes()
+        except OSError:
+            problem = "fichier illisible"
+    if not quiet:
+        print(f"  {_shown(path.name)} : {problem}, ignoré.")
+    return None
+
+
+def _write(path: Path, text: str) -> None:
+    """Whole or not at all; a link at that place is replaced, never written through."""
+    partial = path.with_name(path.name + ".part")
+    partial.unlink(missing_ok=True)
+    partial.write_text(text, encoding="utf-8")
+    os.replace(partial, path)
+
+
+def _set_report(db: Database, file: str, sha256: str, key: str, zone: str, state: str, message: str = "",
+                sent: dict[str, Any] | None = None) -> None:
     with db.transaction() as conn:
         conn.execute(
-            "INSERT INTO atlas_reports (sha256, file, product_key, zone, state, llm_batch_id, message, recorded_at) "
+            "INSERT INTO atlas_reports (sha256, file, product_key, zone, state, message, sent_json, recorded_at) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (sha256) DO UPDATE SET file = excluded.file, "
-            "product_key = excluded.product_key, zone = excluded.zone, state = excluded.state, "
-            "llm_batch_id = excluded.llm_batch_id, message = excluded.message, recorded_at = excluded.recorded_at",
-            (sha256, file, key, zone, state, batch_id, message, utcnow()))
+            "product_key = excluded.product_key, zone = excluded.zone, state = excluded.state, llm_batch_id = NULL, "
+            "message = excluded.message, sent_json = excluded.sent_json, recorded_at = excluded.recorded_at",
+            (sha256, file, key, zone, state, message, json.dumps(sent or {}, ensure_ascii=False), utcnow()))
 
 
 def _mark(db: Database, sha256: str, state: str, message: str = "") -> None:
@@ -81,9 +122,10 @@ def _structured_shas(atlas_dir: Path) -> set[str]:
     """The reports whose answer is already paid and written: never sent again."""
     found = set()
     for path in (atlas_dir / "structures").glob("*.json"):
+        raw = _read(path, quiet=True)
         try:
-            found.add(str(json.loads(path.read_text(encoding="utf-8"))["report_sha256"]))
-        except (OSError, ValueError, KeyError, TypeError):
+            found.add(str(json.loads(raw or b"")["report_sha256"]))
+        except (ValueError, KeyError, TypeError, RecursionError):
             continue  # said by the import
     return found
 
@@ -99,7 +141,8 @@ def _answer_problem(result: BatchResult) -> str | None:
     return None if stop == "end_turn" else "réponse inattendue de l'IA"
 
 
-def _store_answer(db: Database, atlas_dir: Path, row: dict[str, Any], result: BatchResult) -> None:
+def _store_answer(db: Database, atlas_dir: Path, row: dict[str, Any], result: BatchResult,
+                  collected_at: str) -> None:
     """The answer is written to `structures/` before anything is imported."""
     problem = _answer_problem(result)
     output: dict[str, Any] = {}
@@ -111,108 +154,172 @@ def _store_answer(db: Database, atlas_dir: Path, row: dict[str, Any], result: Ba
             problem = "la réponse de l'IA n'a pas le format attendu"
     if problem:
         _mark(db, row["sha256"], "refused", problem)
-        print(f"  {row['file']} : {problem}. Le rapport reste à envoyer.")
+        print(f"  {_shown(row['file'])} : {problem}. Le rapport reste à envoyer.")
         return
-    with db.connect() as conn:
-        identities = research_import.known_identities(conn, row["zone"], row["recorded_at"])
-    cited = research_import.cited_known_ids(output)
+    cited = {str(number) for number in research_import.cited_known_ids(output)}
     record = {"report": row["file"], "report_sha256": row["sha256"], "model": message.get("model"),
-              "message_id": message.get("id"), "output": output,
-              "known": {str(number): identity for number, identity in identities.items() if number in cited}}
+              "message_id": message.get("id"), "collected_at": collected_at, "output": output,
+              "known": {n: identity for n, identity in json.loads(row["sent_json"]).items() if n in cited}}
     path = _structure_path(atlas_dir, row["file"])
     path.parent.mkdir(parents=True, exist_ok=True)
-    partial = path.with_suffix(".part")
-    partial.write_text(json.dumps(record, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
-    os.replace(partial, path)
+    try:
+        _write(path, json.dumps(record, ensure_ascii=False, indent=1) + "\n")
+    except OSError:  # the answer is billed and can be read again for 29 days
+        print(f"  structures/{_shown(path.name)} : écriture impossible. Retirez ce qui porte ce nom, puis relancez.")
+        return
     _mark(db, row["sha256"], "structured")
 
 
-def _forget_lost_sendings(db: Database) -> None:
-    """A sending cut before its batch was known cannot be followed: it is asked again, and said."""
+def _batch_states(db: Database) -> dict[str, tuple[str, str]]:
     with db.connect() as conn:
-        pending = conn.execute("SELECT 1 FROM llm_batches WHERE purpose = ? AND status = 'submitted'",
-                               (structuring.PURPOSE,)).fetchone()
-    if pending:
-        return  # its batch may be that one: its answers will say
+        rows = conn.execute("SELECT id, status, collected_at FROM llm_batches WHERE purpose = ?",
+                            (structuring.PURPOSE,)).fetchall()
+    return {r["id"]: (r["status"], r["collected_at"] or "") for r in rows}
+
+
+def _lost(db: Database) -> list[dict[str, Any]]:
+    """The reports of a sending cut before its batch was known."""
+    return [r for r in _report_rows(db) if r["state"] == "submitted" and r["llm_batch_id"] is None]
+
+
+def _find_lost_sendings(db: Database, backend: MapBackend) -> set[str]:
+    """A sending cut before its batch was known is looked for among the workspace's batches: found, it is collected
+    like any other; never arrived, its reports are asked again. Returns the batches that may hold them."""
+    lost = _lost(db)
+    if not lost:
+        return set()
+    since = min(datetime.fromisoformat(r["recorded_at"]) for r in lost)
+    try:
+        recent = backend.recent(since - CLOCK_MARGIN)
+    except API_ERRORS as exc:
+        print(f"L'API n'a pas répondu ({type(exc).__name__}) : l'envoi interrompu sera recherché la prochaine fois.")
+        return set()
+    states = _batch_states(db)
+    attached = {r["llm_batch_id"] for r in _report_rows(db)}
+    found = set()
+    for batch_id in set(recent) - attached:
+        status, collected = states.get(batch_id, ("", ""))
+        if not status:
+            with db.transaction() as conn:
+                conn.execute("INSERT INTO llm_batches (id, purpose, status, request_count, submitted_at) VALUES "
+                             "(?, ?, 'submitted', ?, ?)", (batch_id, structuring.PURPOSE, len(lost), utcnow()))
+        # billed, then cut before the answers were written: read again
+        if status in ("", "submitted") or (status == "collected"
+                                           and collected >= min(r["recorded_at"] for r in lost)):
+            found.add(batch_id)
+    if not found and not any(status == "submitted" for status, _ in _batch_states(db).values()):
+        for row in lost:
+            _mark(db, row["sha256"], "refused", "envoi interrompu, jamais arrivé chez Anthropic")
+            print(f"  {_shown(row['file'])} : envoi interrompu, jamais arrivé chez Anthropic. Il sera redemandé.")
+    return found
+
+
+def _give_up(db: Database, batch_id: str) -> None:
+    """A batch whose answers are gone (the API keeps them 29 days): its reports are ready to send again."""
+    with db.transaction() as conn:
+        conn.execute("UPDATE llm_batches SET status = 'failed' WHERE id = ?", (batch_id,))
     for row in _report_rows(db):
-        if row["state"] == "submitted" and row["llm_batch_id"] is None:
-            _mark(db, row["sha256"], "refused", "envoi interrompu")
-            print(f"  {row['file']} : envoi interrompu. Avant de confirmer un nouvel envoi, vérifiez dans la console "
-                  "Anthropic (espace « goulot-carte ») qu'aucun lot n'est déjà parti.")
+        if row["state"] == "submitted" and row["llm_batch_id"] == batch_id:
+            _mark(db, row["sha256"], "refused", "réponse plus disponible chez Anthropic")
+            print(f"  {_shown(row['file'])} : réponse plus disponible chez Anthropic. Le rapport reste à envoyer.")
 
 
-def _collect(db: Database, budget: Budget, backend: BatchBackend, atlas_dir: Path) -> None:
-    """Answers of the ended batches. A batch already billed but not written is read again, never billed again."""
-    with db.connect() as conn:
-        status = dict(conn.execute("SELECT id, status FROM llm_batches WHERE purpose = ?",
-                                   (structuring.PURPOSE,)).fetchall())
-    waiting = [r for r in _report_rows(db) if r["state"] == "submitted"]
-    batches = {r["llm_batch_id"] for r in waiting if r["llm_batch_id"]}
-    batches |= {batch_id for batch_id, state in status.items() if state == "submitted"}
+def _collect(db: Database, budget: Budget, backend: MapBackend, atlas_dir: Path) -> None:
+    """Answers of the ended batches, each on its own: one in error stops nothing. A batch already billed but not
+    written is read again, never billed again."""
+    batches = _find_lost_sendings(db, backend)
+    states = _batch_states(db)
+    batches |= {r["llm_batch_id"] for r in _report_rows(db) if r["state"] == "submitted" and r["llm_batch_id"]}
+    batches |= {batch_id for batch_id, (status, _) in states.items() if status == "submitted"}
     for batch_id in sorted(batches):
         try:
-            if status.get(batch_id) == "collected":
+            if states.get(batch_id, ("", ""))[0] == "collected":
                 results = backend.results(batch_id) if backend.ended(batch_id) else None
             else:
                 results = batch.collect(db, budget, backend, batch_id, structuring.PURPOSE, structuring.BUDGET)
-        except anthropic.NotFoundError:  # the API keeps answers for 29 days
-            for row in waiting:
-                if row["llm_batch_id"] == batch_id:
-                    _mark(db, row["sha256"], "refused", "réponse plus disponible chez Anthropic")
-                    print(f"  {row['file']} : réponse plus disponible. Le rapport reste à envoyer.")
+        except (BatchGone, anthropic.NotFoundError):
+            _give_up(db, batch_id)
+            continue
+        except API_ERRORS as exc:
+            print(f"L'API n'a pas répondu pour un envoi ({type(exc).__name__}) : relancez plus tard.")
             continue
         if results is None:
             print("Mise en forme encore en cours : relancez la commande un peu plus tard.")
             continue
         sent = {structuring.custom_id(r["sha256"]): r for r in _report_rows(db)
                 if r["state"] == "submitted" and r["llm_batch_id"] in (batch_id, None)}
-        for result in results:
-            if result.custom_id in sent:
-                _store_answer(db, atlas_dir, sent.pop(result.custom_id), result)
+        answered = [(sent.pop(r.custom_id), r) for r in results if r.custom_id in sent]
+        with db.transaction() as conn:  # a sending found again: its reports are its own from now on
+            conn.executemany("UPDATE atlas_reports SET llm_batch_id = ? WHERE sha256 = ?",
+                             [(batch_id, row["sha256"]) for row, _ in answered])
+        # One time per batch, kept in its files: the order of the answers, at every rebuild.
+        collected_at = datetime.now(UTC).isoformat(timespec="microseconds")
+        for row, result in answered:
+            _store_answer(db, atlas_dir, row, result, collected_at)
         for row in sent.values():
             if row["llm_batch_id"] == batch_id:
                 _mark(db, row["sha256"], "refused", "aucune réponse")
-                print(f"  {row['file']} : aucune réponse de l'API. Le rapport reste à envoyer.")
-    _forget_lost_sendings(db)
+                print(f"  {_shown(row['file'])} : aucune réponse de l'API. Le rapport reste à envoyer.")
 
 
 def _summary(name: str, report: ImportReport) -> None:
-    print(f"{name} importé : {count(report.created, 'site créé')}, {count(report.completed, 'complété')}, "
+    print(f"{_shown(name)} importé : {count(report.created, 'site créé')}, {count(report.completed, 'complété')}, "
           f"{count(report.unchanged, 'inchangé')}, {count(report.capacities, 'capacité')}, "
           f"{report.rejected} refus.")
     for error in report.errors:
         print(f"  {error}")
 
 
-def _import_one(db: Database, atlas_dir: Path, path: Path, names: dict[str, dict[str, str]], today: date,
-                now: datetime) -> None:
+def _unreadable(path: Path) -> None:
+    print(f"  structures/{_shown(path.name)} : fichier illisible ou hors format, rien n'est importé. Supprimez-le "
+          "pour renvoyer le rapport.")
+
+
+def _read_structure(path: Path) -> dict[str, Any] | None:
+    """A structure file, which anyone may have edited."""
+    raw = _read(path)
+    if raw is None:
+        return None
     try:
-        record = json.loads(path.read_text(encoding="utf-8"))
-        name, sha256 = str(record["report"]), str(record["report_sha256"])
-        output = validate_schema(structuring.SCHEMA, record["output"])
-        known = dict(record.get("known") or {})
-    except (OSError, ValueError, KeyError, TypeError):  # SchemaError is a ValueError
-        print(f"  structures/{path.name} : fichier illisible ou hors format, rien n'est importé. Supprimez-le pour "
-              "renvoyer le rapport.")
-        return
+        record = json.loads(raw.decode("utf-8"))
+        if not isinstance(record.get("known", {}), dict):
+            raise ValueError("known")
+        return {"report": str(record["report"]), "sha256": str(record["report_sha256"]),
+                "output": validate_schema(structuring.SCHEMA, record["output"]), "known": record.get("known", {}),
+                "collected_at": str(record.get("collected_at") or "")}
+    except (ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError):  # SchemaError included
+        _unreadable(path)
+        return None
+
+
+def _import_one(db: Database, atlas_dir: Path, path: Path, record: dict[str, Any], names: dict[str, dict[str, str]],
+                today: date, now: datetime) -> None:
+    name, sha256 = record["report"], record["sha256"]
     if any(r["sha256"] == sha256 and r["state"] == "imported" for r in _report_rows(db)):
         return
     parts = REPORT_NAME.fullmatch(name)
     if not parts or parts["key"] not in names:
-        print(f"  {path.name} : produit absent de la carte ; lancez « ./bin/goulot atlas sync-products ».")
+        print(f"  {_shown(path.name)} : produit absent de la carte ; lancez « ./bin/goulot atlas sync-products ».")
         return
     report = atlas_dir / "rapports" / name
-    raw = report.read_bytes() if report.is_file() else b""
-    if hashlib.sha256(raw).hexdigest() != sha256:
-        print(f"  {path.name} : le rapport {name} manque ou a changé depuis sa mise en forme, rien n'est importé.")
+    raw = None if report.is_symlink() else _read(report, quiet=True)
+    if raw is None or hashlib.sha256(raw).hexdigest() != sha256:
+        print(f"  {_shown(path.name)} : le rapport {_shown(name)} manque ou a changé depuis sa mise en forme, rien "
+              "n'est importé.")
         return
     try:
         _, sources = research.read_session_report(raw.decode("utf-8"), today)
     except (research.ReportError, UnicodeDecodeError) as exc:
-        print(f"  {name} : {exc}. Rien n'est importé.")
+        print(f"  {_shown(name)} : {exc}. Rien n'est importé.")
         return
     with db.transaction() as conn:  # the values and the state of the report together: never imported twice
-        resolved = research_import.resolve_known_ids(conn, output, known)
+        resolved, missing = research_import.resolve_known_ids(conn, record["output"], record["known"])
+        if missing:
+            sites = ", ".join(f"« {site} »{f' ({town})' if town else ''}" for site, town in missing)
+            print(f"  {_shown(name)} : des sites cités par le rapport ne sont pas sur la carte : {sites}. Placez "
+                  "d'abord les registres (« ./bin/goulot atlas registries --country <pays> »), puis relancez "
+                  "« ./bin/goulot atlas next ». Rien n'est importé.")
+            return
         done = research_import.import_structured(conn, resolved, sources, parts["key"], parts["zone"], sha256, now)
         conn.execute(
             "INSERT INTO atlas_reports (sha256, file, product_key, zone, state, recorded_at) VALUES "
@@ -223,16 +330,25 @@ def _import_one(db: Database, atlas_dir: Path, path: Path, names: dict[str, dict
 
 def _import_structures(db: Database, atlas_dir: Path, names: dict[str, dict[str, str]], today: date,
                        now: datetime) -> None:
-    """In the order of the reports' days, so that a rebuilt map is built as it first was."""
-    for path in sorted((atlas_dir / "structures").glob("*.json"), key=lambda p: (p.stem[-10:], p.stem)):
-        _import_one(db, atlas_dir, path, names, today, now)
+    """In the order the answers came, so that a rebuilt map is built as it first was: a report may cite a site that
+    an earlier answer created."""
+    found = [(path, record) for path in sorted((atlas_dir / "structures").glob("*.json"))
+             if (record := _read_structure(path))]
+    for path, record in sorted(found, key=lambda f: (f[1]["collected_at"], f[1]["report"])):
+        try:
+            _import_one(db, atlas_dir, path, record, names, today, now)
+        except (ValueError, TypeError, KeyError, AttributeError, OverflowError, RecursionError, sqlite3.Error):
+            _unreadable(path)  # the transaction is undone: nothing of it entered
 
 
 def _params(db: Database, product: AtlasProduct, zone: str, text: str, sources: list[research.ReportSource],
-            keys: list[str]) -> dict[str, Any]:
+            keys: list[str]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The request, and what tells apart each known site it holds."""
     with db.connect() as conn:
-        known = research.known_sites(conn, zone)
-    return structuring.structure_params(product, zone, text, structuring.reference_lines(sources), known, keys)
+        known = research.mentioned_sites(text, research.known_sites(conn, zone))
+        sent = research_import.identities(conn, {s.id for s in known})
+    refs = structuring.reference_lines(sources)
+    return structuring.structure_params(product, zone, text, refs, known, keys), sent
 
 
 def _check_reports(db: Database, atlas_dir: Path, products: dict[str, AtlasProduct], today: date) -> list[_Ready]:
@@ -242,29 +358,36 @@ def _check_reports(db: Database, atlas_dir: Path, products: dict[str, AtlasProdu
     states = {r["sha256"]: r for r in rows}
     in_flight = {r["file"] for r in rows if r["state"] == "submitted"}
     ready: dict[str, _Ready] = {}
+    seen: dict[str, str] = {}
     for path in sorted((atlas_dir / "rapports").glob("*.md")):
         parts = REPORT_NAME.fullmatch(path.name)
         if not parts or parts["key"] not in products:
-            print(f"  {path.name} : nom ou produit inconnu (attendu : produit-zone-AAAA-MM-JJ.md).")
+            print(f"  {_shown(path.name)} : nom ou produit inconnu (attendu : produit-zone-AAAA-MM-JJ.md).")
             continue
-        raw = path.read_bytes()
+        raw = _read(path)
+        if raw is None:
+            continue
         sha256 = hashlib.sha256(raw).hexdigest()
+        if sha256 in seen:
+            print(f"  {_shown(path.name)} : même contenu que {_shown(seen[sha256])}, ignoré.")
+            continue
+        seen[sha256] = path.name
         state = states.get(sha256, {}).get("state")
         if sha256 in paid or state in ("imported", "submitted") or path.name in in_flight:
             continue
         try:
             text, sources = research.read_session_report(raw.decode("utf-8"), today)
-            params = _params(db, products[parts["key"]], parts["zone"], text, sources, sorted(products))
+            params, sent = _params(db, products[parts["key"]], parts["zone"], text, sources, sorted(products))
             if structuring.worst_case_usd(params) > structuring.USD_MAX_PER_REPORT:
                 raise research.ReportError(1, "rapport et liste des sites connus trop longs pour le plafond d'un envoi")
         except (research.ReportError, UnicodeDecodeError) as exc:
             said = str(exc) if isinstance(exc, research.ReportError) else "fichier qui n'est pas en UTF-8"
-            print(f"  À corriger : {path.name}, {said}.")
-            _set_report(db, path.name, sha256, parts["key"], parts["zone"], "refused", message=said)
+            print(f"  À corriger : {_shown(path.name)}, {said}.")
+            _set_report(db, path.name, sha256, parts["key"], parts["zone"], "refused", said)
             continue
         if state == "refused" and states[sha256]["message"]:  # why a report that reads well is asked again
-            print(f"  {path.name}, dernier essai : {states[sha256]['message']}.")
-        ready[sha256] = _Ready(path.name, parts["key"], parts["zone"], sha256, params)
+            print(f"  {_shown(path.name)}, dernier essai : {states[sha256]['message']}.")
+        ready[sha256] = _Ready(path.name, parts["key"], parts["zone"], sha256, params, sent)
     return list(ready.values())
 
 
@@ -272,16 +395,37 @@ def _money(usd: float) -> str:
     return f"{usd:.2f}".replace(".", ",") + " $"
 
 
-def _send(db: Database, budget: Budget, backend: BatchBackend, ready: list[_Ready]) -> None:
-    """One Batch for all of them, after the quote and the user's « o »."""
-    asked = structuring.quote(len(ready))
-    worst = sum(structuring.worst_case_usd(r.params) for r in ready)
-    print(f"\n{count(len(ready), 'rapport')} à mettre en forme : environ {_money(asked.usd)}, "
-          f"{_money(asked.usd_max)} au plus. Dépensé ce mois-ci : {_money(budget.spent(structuring.BUDGET))} sur "
-          f"{_money(budget.cap(structuring.BUDGET))}.")
+def _send(db: Database, budget: Budget, backend: MapBackend, ready: list[_Ready]) -> None:
+    """One Batch for those the month's budget holds, after the quote and the user's « o ». What is already on its way
+    counts at its ceiling: it is not billed yet."""
+    spent, cap = budget.spent(structuring.BUDGET), budget.cap(structuring.BUDGET)
+    in_flight = sum(r["state"] == "submitted" for r in _report_rows(db))
+    engaged = in_flight * structuring.USD_MAX_PER_REPORT
+    room, worst = cap - spent - engaged, 0.0
+    fits, waits = [], []
     for r in ready:
-        print(f"  {r.file}")
-    budget.check(structuring.BUDGET, worst)
+        usd = structuring.worst_case_usd(r.params)
+        if worst + usd <= room + 1e-9:
+            fits.append(r)
+            worst += usd
+        else:
+            waits.append(r)
+    for r in waits:
+        print(f"  {_shown(r.file)} : attend, le budget du mois ne suffit pas.")
+    if not fits:
+        print(f"Dépensé ce mois-ci : {_money(spent)} sur {_money(cap)}, et {_money(engaged)} déjà engagés. Rien "
+              "n'est envoyé.")
+        return
+    asked = structuring.quote(len(fits))
+    month = f"Dépensé ce mois-ci : {_money(spent)} sur {_money(cap)}."
+    if engaged:
+        month = (f"Dépensé ou engagé ce mois-ci : {_money(spent + engaged)} sur {_money(cap)} "
+                 f"(dont {_money(engaged)} déjà engagés).")
+    print(f"\n{count(len(fits), 'rapport')} à mettre en forme : environ {_money(asked.usd)}, "
+          f"{_money(asked.usd_max)} au plus. {month}")
+    for r in fits:
+        print(f"  {_shown(r.file)}")
+    budget.check(structuring.BUDGET, engaged + worst)
     try:
         answer = input("Lancer ? (o/N) ")
     except EOFError:
@@ -289,19 +433,19 @@ def _send(db: Database, budget: Budget, backend: BatchBackend, ready: list[_Read
     if answer.strip().lower() != "o":
         print("Rien n'est envoyé.")
         return
-    for r in ready:  # recorded before the sending: a cut one is seen at the next run
-        _set_report(db, r.file, r.sha256, r.key, r.zone, "submitted")
-    requests = [(structuring.custom_id(r.sha256), r.params) for r in ready]
+    for r in fits:  # recorded before the sending: a cut one is looked for at the next run
+        _set_report(db, r.file, r.sha256, r.key, r.zone, "submitted", sent=r.sent)
+    requests = [(structuring.custom_id(r.sha256), r.params) for r in fits]
     try:
-        batch_id = batch.submit(db, budget, backend, structuring.PURPOSE, structuring.BUDGET, requests, worst)
+        batch_id = batch.submit(db, budget, backend, structuring.PURPOSE, structuring.BUDGET, requests, engaged + worst)
     except anthropic.APIStatusError as exc:
         if exc.status_code < 500:  # the request was turned down: nothing was created, no doubt to raise later
-            for r in ready:
+            for r in fits:
                 _mark(db, r.sha256, "refused", "envoi refusé par l'API")
         raise
     with db.transaction() as conn:
         conn.executemany("UPDATE atlas_reports SET llm_batch_id = ? WHERE sha256 = ?",
-                         [(batch_id, r.sha256) for r in ready])
+                         [(batch_id, r.sha256) for r in fits])
     print("Envoyé. La mise en forme prend en général quelques minutes : relancez la commande ensuite.")
 
 
@@ -312,25 +456,35 @@ def _update_briefs(db: Database, atlas_dir: Path, products: list[AtlasProduct], 
     rows = _report_rows(db)
     imported = [(r["product_key"], r["zone"], r["file"]) for r in rows if r["state"] == "imported"]
     waiting: set[str] = set()
+    zones_waiting: set[str] = set()
     briefs = 0
     for path in sorted(folder.glob("*.md")):
         parts = re.fullmatch(rf"(?P<key>[a-z0-9_]+)-(?P<zone>{'|'.join(ZONES)})\.md", path.name)
         if not parts:
             continue
+        content = _read(path)
+        if content is None:  # something holds that name: no brief is written over it
+            waiting.add(parts["key"])
+            briefs += 1
+            continue
         named = re.search(rf"rapports/({re.escape(path.stem)}-\d{{4}}-\d{{2}}-\d{{2}}\.md)",
-                          path.read_text(encoding="utf-8", errors="replace"))
+                          content.decode("utf-8", errors="replace"))
         if named and any((key, zone) == (parts["key"], parts["zone"]) and file >= named[1]
                          for key, zone, file in imported):
             path.unlink()
             continue
         waiting.add(parts["key"])
+        zones_waiting.add(parts["zone"])
         briefs += 1
     # A product with a brief waiting or a report not imported yet gets no other brief.
     known = {r["sha256"] for r in rows if r["state"] == "imported"}
     blocked = waiting | {r["product_key"] for r in rows if r["state"] == "submitted"}
     for path in (atlas_dir / "rapports").glob("*.md"):
         parts = REPORT_NAME.fullmatch(path.name)
-        if parts and hashlib.sha256(path.read_bytes()).hexdigest() not in known:
+        if not parts:
+            continue
+        raw = _read(path, quiet=True)
+        if raw is None or hashlib.sha256(raw).hexdigest() not in known:
             blocked.add(parts["key"])
     written = 0
     for product in sorted(products, key=lambda p: p.priority):  # a stable sort: then the order of the list
@@ -344,10 +498,19 @@ def _update_briefs(db: Database, atlas_dir: Path, products: list[AtlasProduct], 
                 continue
             first = not conn.execute("SELECT 1 FROM atlas_reports WHERE product_key = ? AND state = 'imported'",
                                      (product.key,)).fetchone()
-            text = research.render_brief(product, zones[0], research.known_sites(conn, zones[0]), today, first)
-        (folder / f"{product.key}-{zones[0]}.md").write_text(text, encoding="utf-8")
+            text = research.render_brief(product, zones[0], research.makers(conn, zones[0], product.key), today, first)
+        _write(folder / f"{product.key}-{zones[0]}.md", text)
+        zones_waiting.add(zones[0])
         briefs += 1
         written += 1
+    (folder / "connus").mkdir(exist_ok=True)  # a subfolder: never taken for a brief
+    for zone in sorted(zones_waiting):
+        with db.connect() as conn:
+            text = research.known_list(conn, zone)
+        try:
+            _write(folder / "connus" / f"{zone}.md", text)
+        except OSError:
+            print(f"  consignes/connus/{zone}.md : écriture impossible, liste non mise à jour.")
     print(f"\nConsignes en attente : {briefs}, dont {count(written, 'nouvelle')} (dans {folder}).")
 
 
@@ -365,16 +528,13 @@ def _next(settings: Settings, wanted: int | None) -> None:
     now = datetime.now(UTC)
     today = now.astimezone().date()
     budget = Budget(db, SystemClock())
-    backend: BatchBackend | None = None
+    backend: MapBackend | None = None
     try:
         backend = _batch_backend(settings)
     except AtlasKeyMissing as exc:
         print(f"{exc}. Aucun envoi à l'IA cette fois.")
     if backend:
-        try:
-            _collect(db, budget, backend, settings.atlas_dir)
-        except anthropic.APIError as exc:
-            print(f"L'API n'a pas répondu ({type(exc).__name__}) : relancez plus tard.")
+        _collect(db, budget, backend, settings.atlas_dir)
     _import_structures(db, settings.atlas_dir, names, today, now)
     ready = _check_reports(db, settings.atlas_dir, {p.key: p for p in products}, today)
     if ready and backend:
@@ -382,7 +542,7 @@ def _next(settings: Settings, wanted: int | None) -> None:
             _send(db, budget, backend, ready)
         except (BudgetExceeded, CircuitOpen) as exc:
             print(f"{exc} Rien n'est envoyé.")
-        except anthropic.APIError as exc:
+        except API_ERRORS as exc:
             print(f"L'envoi a échoué ({type(exc).__name__}) : relancez la commande plus tard.")
     elif ready:
         print(f"{count(len(ready), 'rapport')} à envoyer dès que la clé sera là.")

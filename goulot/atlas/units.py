@@ -27,30 +27,37 @@ FORMS = ("", "contained_n", "p2o5", "h3po4", "contained_li", "lce", "solution_50
 # Spellings, compared in lower case after NFKC (« m³ » reads « m3 »): a quantity followed by a period, or a whole
 # compact abbreviation. « mt », « mb », « mlb », « mcf » and « Mm3 » are absent on purpose: they have two meanings, as
 # do « tpd », « tpy » and « ktpy » (short tons in US permits).
+def _counted(english: str, french: tuple[str, str], nouns: tuple[str, ...], noms: tuple[str, ...]) -> tuple[str, ...]:
+    """« million barrel(s) », « million(s) de baril(s) »: every multiplier, singular and plural."""
+    return tuple(f"{english} {noun}" for noun in nouns) + tuple(f"{m} de {nom}" for m in french for nom in noms)
+
+
+_TONS = ("tonne", "tonnes", "metric ton", "metric tons", "metric tonne", "metric tonnes")
+_TONNES = ("tonne", "tonnes", "tonne métrique", "tonnes métriques")
+_MILLIONS, _MILLIERS = ("million", "millions"), ("millier", "milliers")
+_MILLIARDS = ("milliard", "milliards")
+_CUBES = ("cubic metre", "cubic metres", "cubic meter", "cubic meters")
+_METRES = ("mètre cube", "mètres cubes", "m3")
 _QUANTITIES = {
-    "t": ("t", "tonne", "tonnes", "metric ton", "metric tons", "metric tonne", "metric tonnes", "tonne métrique",
-          "tonnes métriques", "吨", "トン", "톤"),
-    "kt": ("kt", "kilotonne", "kilotonnes", "thousand tonnes", "thousand metric tons", "thousand metric tonnes",
-           "milliers de tonnes", "千吨", "千トン", "천톤"),
+    "t": ("t", *_TONS, "tonne métrique", "tonnes métriques", "吨", "トン", "톤"),
+    "kt": ("kt", "kilotonne", "kilotonnes", *_counted("thousand", _MILLIERS, _TONS, _TONNES), "千吨", "千トン", "천톤"),
     "10kt": ("10kt", "万吨", "万t", "万トン", "만톤"),
-    "Mt": ("million tonnes", "million metric tons", "million metric tonnes", "millions de tonnes", "百万吨",
-           "百万トン", "백만톤"),
-    "lb": ("lb", "lbs", "pounds", "livres"),
-    "MMlb": ("mmlb", "mm lbs", "million pounds", "millions de livres"),
-    "Blb": ("blb", "billion pounds", "milliards de livres"),
+    "Mt": (*_counted("million", _MILLIONS, _TONS, _TONNES), "百万吨", "百万トン", "백만톤"),
+    "lb": ("lb", "lbs", "pound", "pounds", "livre", "livres"),
+    "MMlb": ("mmlb", "mm lbs", *_counted("million", _MILLIONS, ("pound", "pounds"), ("livre", "livres"))),
+    "Blb": ("blb", *_counted("billion", _MILLIARDS, ("pound", "pounds"), ("livre", "livres"))),
     "st": ("st", "short ton", "short tons", "tonne courte", "tonnes courtes"),
     "b": ("b", "bbl", "barrel", "barrels", "baril", "barils", "桶", "バレル", "배럴"),
-    "kb": ("kb", "kbbl", "thousand barrels", "milliers de barils", "千桶"),
+    "kb": ("kb", "kbbl", *_counted("thousand", _MILLIERS, ("barrel", "barrels"), ("baril", "barils")), "千桶"),
     "10kb": ("10kb", "万桶", "万バレル", "만배럴"),
-    "MMb": ("mmb", "mmbbl", "million barrels", "millions de barils", "百万桶"),
-    "bcm": ("bcm", "gm3", "billion cubic metres", "billion cubic meters", "milliards de mètres cubes",
-            "milliards de m3", "十亿立方米"),
+    "MMb": ("mmb", "mmbbl", *_counted("million", _MILLIONS, ("barrel", "barrels"), ("baril", "barils")), "百万桶"),
+    "bcm": ("bcm", "gm3", *_counted("billion", _MILLIARDS, _CUBES, _METRES), "十亿立方米"),
     "100mcm": ("100mcm", "亿立方米", "亿方", "亿m3"),
-    "mcm": ("mcm", "million cubic metres", "million cubic meters", "millions de mètres cubes", "millions de m3",
-            "百万立方米"),
+    "mcm": ("mcm", *_counted("million", _MILLIONS, _CUBES, _METRES), "百万立方米"),
     "10kcm": ("10kcm", "万立方米", "万方", "万m3"),
-    "bcf": ("bcf", "billion cubic feet", "milliards de pieds cubes"),
-    "MMcf": ("mmcf", "mmscf", "million cubic feet", "millions de pieds cubes"),
+    "bcf": ("bcf", *_counted("billion", _MILLIARDS, ("cubic foot", "cubic feet"), ("pied cube", "pieds cubes"))),
+    "MMcf": ("mmcf", "mmscf", *_counted("million", _MILLIONS, ("cubic foot", "cubic feet"),
+                                        ("pied cube", "pieds cubes"))),
 }
 _PERIODS = {
     "y": ("/y", "/yr", "/year", "/a", "/an", " per year", " per annum", " a year", " par an", "/年", "每年", "/년"),

@@ -15,9 +15,11 @@ from sqlite3 import Connection, Row
 from urllib.parse import urlsplit
 
 from goulot.atlas import store
+from goulot.atlas.names import _singular, distinctive
 from goulot.atlas.products import AtlasProduct
 from goulot.atlas.text import one_line
 from goulot.atlas.zones import ZONES, zone_of
+from goulot.collect.base import fold
 from goulot.llm.prompts import escape, load_prompt
 
 BRIEF_PROMPT = "atlas_brief_v1"
@@ -37,7 +39,12 @@ ZONE_NAMES = {
 UNIT_NAMES = {"t/y": "tonnes par an", "b/d": "barils par jour", "Mt/y": "millions de tonnes par an",
               "bcm/y": "milliards de mètres cubes par an", "TWh": "térawattheures"}
 TABLE_HEADER = ["réf", "adresse", "éditeur", "lu le"]
-_URL = re.compile(r"(?i)(?:\b(?:https?|hxxps?|ftp)://|\bwww\.)[A-Za-z0-9\-._~:/?#@!$&'()*+,;=%]*")
+# A scheme or « www. » even glued to the word before it (no space in Chinese), and a bare domain followed by a path.
+_URL = re.compile(r"(?i)(?:(?:https?|hxxps?|ftp)://|www\.|(?<![a-z0-9@.\-])(?:[a-z0-9](?:[a-z0-9\-]*[a-z0-9])?\.)+[a-z]{2,}"
+                  r"(?=/[^\s/]))[a-z0-9\-._~:/?#@!$&'()*+,;=%]*")
+# « site 42 », « sites 42 et 57 », « n° 42 ».
+_CITED = re.compile(r"(?i)(?:\bsites?|\bn\s?[°º]|\bno\.)\s*(\d{1,12}(?:\s*(?:[,;&/]|\bet\b|\band\b)\s*"
+                    r"(?:sites?\s*)?\d{1,12})*)")
 _REF_GROUP = re.compile(r"(?i)\[\s*(src\d+(?:\s*[,;]\s*src\d+)*)\s*\]")
 _REF_CELL = re.compile(r"(?i)^(\[)?(src\d+)(?(1)\])$")
 
@@ -206,6 +213,46 @@ def known_sites(conn: Connection, zone: str) -> list[KnownSite]:
     return [KnownSite(r["id"], r["name"], r["operator"] or "", r["city"]) for r in _zone_sites(conn, zone)]
 
 
+def makers(conn: Connection, zone: str, product_key: str) -> list[KnownSite]:
+    """The sites of the zone already on the map for this product."""
+    made = {r[0] for r in conn.execute("SELECT site_id FROM atlas_capacities WHERE product_key = ?", (product_key,))}
+    return [s for s in known_sites(conn, zone) if s.id in made]
+
+
+def known_list(conn: Connection, zone: str) -> str:
+    """Every site of the zone, one line each: the file a session searches without reading it whole."""
+    return (_known_lines(known_sites(conn, zone)) or "(aucun)") + "\n"
+
+
+def _latin(text: str) -> bool:
+    return all(unicodedata.name(c, "").startswith("LATIN") for c in text if c.isalpha())
+
+
+def _in_latin_words(text: str) -> str:
+    """The words of a text, folded and in the singular, between spaces."""
+    return f" {' '.join(_singular(w) for w in re.findall(r'[a-z0-9]+', fold(text)))} "
+
+
+def mentioned_sites(report: str, known: list[KnownSite]) -> list[KnownSite]:
+    """The known sites the report may speak of: cited by their number, or by their town, a word that tells their name
+    or operator apart, or a writing in another script. The others would only weigh on the request."""
+    cited = {int(n) for group in _CITED.findall(report) for n in re.findall(r"\d+", group)}
+    text, folded = _in_latin_words(report), fold(report)
+    words = set(text.split())
+
+    def named(site: KnownSite) -> bool:
+        if site.id in cited:
+            return True
+        if _latin(site.city) and (town := _in_latin_words(site.city).strip()) and f" {town} " in text:
+            return True
+        if (distinctive(site.name) | distinctive(site.operator)) & words:
+            return True
+        return any(not _latin(x) and len(x.strip()) > 1 and fold(x.strip()) in folded
+                   for x in (site.name, site.operator, site.city))
+
+    return [site for site in known if named(site)]
+
+
 def next_zones(conn: Connection, product: AtlasProduct) -> list[str]:
     """The zones still to ask: the main one first, then those that weigh in the published shares, biggest first. A
     product covered by the GEM inventory gets its main zone only."""
@@ -217,9 +264,10 @@ def next_zones(conn: Connection, product: AtlasProduct) -> list[str]:
         "AND s.merged_into IS NULL AND json_extract(s.registry_ids_json, '$.gem') IS NOT NULL", (product.key,))
     if not covered.fetchone():
         weights: dict[str, float] = dict.fromkeys(ZONES, 0.0)
-        for row in conn.execute(
-                "SELECT country_iso2, share_pct FROM atlas_country_shares WHERE product_key = ? AND year = "
-                "(SELECT MAX(year) FROM atlas_country_shares WHERE product_key = ?)", (product.key, product.key)):
+        for row in conn.execute(  # each country's latest figure: the years published differ
+                "SELECT country_iso2, share_pct FROM atlas_country_shares s WHERE product_key = ? AND year = "
+                "(SELECT MAX(year) FROM atlas_country_shares WHERE product_key = s.product_key "
+                "AND country_iso2 = s.country_iso2)", (product.key,)):
             zone = _zone(row["country_iso2"])
             if zone:
                 weights[zone] += row["share_pct"]
@@ -258,7 +306,7 @@ def render_brief(product: AtlasProduct, zone: str, known: list[KnownSite], today
         "product_name": product.names["fr"], "product_name_en": product.names["en"],
         "other_names": "".join(f", {name}" for name in others), "cas": product.cas or "aucun",
         "unit": UNIT_NAMES.get(product.unit, product.unit), "form": product.form or "le produit lui-même",
-        "zone_name": ZONE_NAMES[zone], "today": today.isoformat(),
+        "zone": zone, "zone_name": ZONE_NAMES[zone], "today": today.isoformat(),
         "report_name": report_name(product.key, zone, today),
         "excluded_domains": ", ".join(store.atlas_config()["excluded_domains"]),
         "known_sites": _known_lines(known) or "(aucun)",
