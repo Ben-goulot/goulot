@@ -235,7 +235,7 @@ PROBE_MAX_USD = 0.15
 
 def _probe_ladder() -> list[tuple[str, str, dict[str, Any]]]:
     """(name, meaning, request) for every output schema the app sends, plus fallbacks for the analysis."""
-    from goulot.atlas import research
+    from goulot.atlas import structuring
     from goulot.atlas.products import AtlasProduct
     from goulot.chain import update
     from goulot.chain.structure import context_params, structure_params
@@ -256,7 +256,7 @@ def _probe_ladder() -> list[tuple[str, str, dict[str, Any]]]:
     methanol = AtlasProduct(key="methanol", cas="67-56-1", names={"fr": "méthanol", "en": "methanol"}, hs=(),
                             unit="t/y", registries={}, series=(), family="base", priority=2, target_pct=None,
                             main_zone="china", share_basis="own", form="", form_factors={})
-    atlas = research.structure_params(methanol, "china", "Une usine fictive produit du méthanol [src1].",
+    atlas = structuring.structure_params(methanol, "china", "Une usine fictive produit du méthanol [src1].",
                                       ["src1 | Example News | 2026-12-20"], [], ["methanol"])
     return [
         ("atlas_sites", "carte : mise en forme d'un rapport", {**atlas, "max_tokens": 64}),

@@ -17,7 +17,7 @@ from jsonschema import Draft202012Validator
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))  # the map's checks are the app's own: run as a script, the repository is not on it
 
-from goulot.atlas import research as atlas_research  # noqa: E402
+from goulot.atlas import structuring as atlas_structuring  # noqa: E402
 
 UNSUPPORTED = {
     "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf",
@@ -339,21 +339,21 @@ def check_cases(ex: dict, allowed_sources: set[str], expected_cas: str) -> None:
 
 
 def check_atlas_sites(ex: dict, refs: set[str], known_ids: set[int], today: str) -> None:
-    """The rules the map's import applies item by item (goulot/atlas/research.py)."""
+    """The rules the map's import applies item by item (goulot/atlas/structuring.py)."""
     year = date.fromisoformat(today).year
     found = []
     for site in ex["sites"]:
-        found.append(("site", atlas_research.site_problem(site, known_ids, refs, year)))
-        found += [("capacity", atlas_research.capacity_problem(c, refs, year)) for c in site["capacities"]]
+        found.append(("site", atlas_structuring.site_problem(site, known_ids, refs, year)))
+        found += [("capacity", atlas_structuring.capacity_problem(c, refs, year)) for c in site["capacities"]]
     if ex["world_total"]["value"] is not None:
-        found.append(("world_total", atlas_research.world_total_problem(ex["world_total"], refs, year)))
-    found += [("input", atlas_research.input_problem(i, refs)) for i in ex["inputs"]]
-    found += [("substitute", atlas_research.substitute_problem(i, refs)) for i in ex["substitutes"]]
-    found += [("country_share", atlas_research.share_problem(i, refs, year)) for i in ex["country_shares"]]
+        found.append(("world_total", atlas_structuring.world_total_problem(ex["world_total"], refs, year)))
+    found += [("input", atlas_structuring.input_problem(i, refs)) for i in ex["inputs"]]
+    found += [("substitute", atlas_structuring.substitute_problem(i, refs)) for i in ex["substitutes"]]
+    found += [("country_share", atlas_structuring.share_problem(i, refs, year)) for i in ex["country_shares"]]
     for what, problem in found:
         if problem:
             fail("atlas_sites example", f"{what}: {problem}")
-    for over in atlas_research.years_over_total([s for s in ex["country_shares"] if s["year"] is not None]):
+    for over in atlas_structuring.years_over_total([s for s in ex["country_shares"] if s["year"] is not None]):
         fail("atlas_sites example", f"country shares of {over} add up to more than 105 %")
 
 

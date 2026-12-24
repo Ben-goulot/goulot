@@ -46,6 +46,7 @@ def test_atlas_prompts_never_contain_private_canaries(ctx: AppContext, settings:
                                                       monkeypatch: pytest.MonkeyPatch) -> None:
     """Materials, Ma chaîne and settings live in the app's base, which the map's commands never open."""
     from goulot.cli import atlas as atlas_cli
+    from goulot.cli import atlas_next
     from goulot.cli import main as cli
     from tests.test_atlas_research import prepare, put_report
 
@@ -59,7 +60,7 @@ def test_atlas_prompts_never_contain_private_canaries(ctx: AppContext, settings:
     prepare(settings)
     put_report(settings)
     backend = ReplayBatchBackend()
-    monkeypatch.setattr(atlas_cli, "_batch_backend", lambda _: backend)
+    monkeypatch.setattr(atlas_next, "_batch_backend", lambda _: backend)
     monkeypatch.setattr("builtins.input", lambda _: "o")
     for action in (["next"], ["export"]):
         atlas_cli.cmd_atlas(settings, cli.build_parser().parse_args(["atlas", *action]))

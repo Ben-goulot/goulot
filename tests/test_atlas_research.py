@@ -13,9 +13,10 @@ from typing import Any
 import pytest
 import yaml
 
-from goulot.atlas import research, store
+from goulot.atlas import research, research_import, store, structuring
 from goulot.atlas.products import AtlasProduct, load_products
 from goulot.cli import atlas as atlas_cli
+from goulot.cli import atlas_next
 from goulot.cli import main as cli
 from goulot.db.connection import Database
 from goulot.geo import cities
@@ -47,7 +48,7 @@ def prepare(settings: Settings, products: Path = FIXTURE) -> Database:
 def put_report(settings: Settings, text: str = REPORT, name: str = REPORT_NAME) -> str:
     """Writes a report; returns the custom id of its Batch request."""
     (settings.atlas_dir / "rapports" / name).write_text(text, encoding="utf-8")
-    return research.custom_id(hashlib.sha256(text.encode("utf-8")).hexdigest())
+    return structuring.custom_id(hashlib.sha256(text.encode("utf-8")).hexdigest())
 
 
 def run_next(settings: Settings, monkeypatch: pytest.MonkeyPatch, backend: ReplayBatchBackend | None,
@@ -64,7 +65,7 @@ def run_next(settings: Settings, monkeypatch: pytest.MonkeyPatch, backend: Repla
             raise AtlasKeyMissing
         return backend
 
-    monkeypatch.setattr(atlas_cli, "_batch_backend", batch_backend)
+    monkeypatch.setattr(atlas_next, "_batch_backend", batch_backend)
     monkeypatch.setattr("builtins.input", reply)
     args = cli.build_parser().parse_args(["atlas", "next", *([] if count is None else ["--count", str(count)])])
     atlas_cli.cmd_atlas(settings, args)
@@ -93,7 +94,7 @@ def output(*sites: dict[str, Any], **more: Any) -> dict[str, Any]:
 
 
 def message(data: dict[str, Any], stop: str = "end_turn") -> dict[str, Any]:
-    return {"id": "msg_test", "model": research.MODEL, "stop_reason": stop,
+    return {"id": "msg_test", "model": structuring.MODEL, "stop_reason": stop,
             "content": [{"type": "text", "text": json.dumps(data, ensure_ascii=False)}],
             "usage": {"input_tokens": 1000, "output_tokens": 500}}
 
@@ -104,7 +105,7 @@ def sources() -> list[research.ReportSource]:
 
 def import_(db: Database, data: dict[str, Any], product: str = "methanol", zone: str = "china") -> Any:
     with db.transaction() as conn:
-        return research.import_structured(conn, data, sources(), product, zone, "ab" * 32, NOW)
+        return research_import.import_structured(conn, data, sources(), product, zone, "ab" * 32, NOW)
 
 
 def rows(db: Database, sql: str, *values: object) -> list[dict[str, Any]]:
@@ -385,8 +386,8 @@ def test_brief_names_its_report_and_the_excluded_sites(settings: Settings) -> No
 def test_structure_params_have_no_tools_and_no_urls(settings: Settings) -> None:
     prepare(settings)
     text, found = research.read_session_report(REPORT, TODAY)
-    params = research.structure_params(
-        product(settings, "methanol"), "china", text, research.reference_lines(found),
+    params = structuring.structure_params(
+        product(settings, "methanol"), "china", text, structuring.reference_lines(found),
         [research.KnownSite(7, "Voir https://example.org/a", "www.example.org", "Ningbo")], ["methanol", "ammonia"])
     assert "tools" not in params and params["model"] == "claude-sonnet-5-5" and params["max_tokens"] == 32_000
     assert params["thinking"] == {"type": "adaptive"} and params["output_config"]["effort"] == "medium"
@@ -421,7 +422,7 @@ def test_next_sends_nothing_without_confirmation(settings: Settings, monkeypatch
 
 
 def test_quote_is_ten_cents_a_report() -> None:
-    assert research.quote(12) == research.AtlasQuote(reports=12, usd=1.2, usd_max=2.4)
+    assert structuring.quote(12) == structuring.AtlasQuote(reports=12, usd=1.2, usd_max=2.4)
 
 
 def test_recorded_structuring_imports_expected_sites(settings: Settings, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -435,7 +436,7 @@ def test_recorded_structuring_imports_expected_sites(settings: Settings, monkeyp
     structured = json.loads((settings.atlas_dir / "structures" / "methanol-china-2026-12-20.json").read_text())
     assert (structured["report"], structured["model"], structured["message_id"]) == (
         REPORT_NAME, "claude-sonnet-5-5", "msg_replay_atlas")
-    assert research.custom_id(structured["report_sha256"]) == cid
+    assert structuring.custom_id(structured["report_sha256"]) == cid
     assert rows(db, "SELECT name, operator, precision FROM atlas_sites ORDER BY id") == [
         {"name": "Usine de méthanol de Ningbo", "operator": "Example Chemical (Ningbo) Co.", "precision": "city"},
         {"name": "Usine de méthanol de Yulin", "operator": "Sample Coal Chemical", "precision": "city"}]
@@ -483,12 +484,12 @@ def test_interrupted_next_neither_pays_nor_imports_twice(settings: Settings, mon
         raise KeyboardInterrupt
 
     with monkeypatch.context() as m:  # cut once the answer is billed, before it is written
-        m.setattr(atlas_cli, "_store_answer", interrupted)
+        m.setattr(atlas_next, "_store_answer", interrupted)
         with pytest.raises(KeyboardInterrupt):
             run_next(settings, monkeypatch, backend)
     assert spend_rows(db) == 1
     with monkeypatch.context() as m:  # cut once the answer is written, before the import
-        m.setattr(research, "import_structured", interrupted)
+        m.setattr(research_import, "import_structured", interrupted)
         with pytest.raises(KeyboardInterrupt):
             run_next(settings, monkeypatch, backend)
     assert one(db, "SELECT COUNT(*) FROM atlas_sites") == 0
