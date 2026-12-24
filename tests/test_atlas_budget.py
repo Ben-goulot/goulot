@@ -5,6 +5,8 @@ from __future__ import annotations
 import logging
 import shutil
 import sqlite3
+import subprocess
+import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -13,7 +15,7 @@ import pytest
 
 from goulot.alerts import weekly_health
 from goulot.api.context import AppContext
-from goulot.atlas import store
+from goulot.atlas import spend, store
 from goulot.cli import atlas as atlas_cli
 from goulot.cli import main as cli
 from goulot.db.connection import Database
@@ -26,7 +28,7 @@ from goulot.net.client import build_client
 from goulot.pipeline import cycle
 from goulot.security.clock import ManualClock
 from goulot.security.secrets import get_secret, secrets_status, set_secret
-from goulot.settings import Settings
+from goulot.settings import REPO_ROOT, Settings
 from tests.atlas_helpers import atlas_db
 
 KEY = "sk-ant-api03-FAKEFAKEFAKEFAKEFAKEFAKEFAKE-carte"
@@ -131,18 +133,18 @@ def test_weekly_point_shows_map_spend(ctx: AppContext, settings: Settings, clock
 
 
 def test_month_spend_reads_without_writing(settings: Settings, clock: ManualClock, tmp_path: Path) -> None:
-    assert store.month_spend(settings, clock) is None and not settings.atlas_db_path.exists()
+    assert spend.month_spend(settings, clock) is None and not settings.atlas_db_path.exists()
     older = tmp_path / "older"  # the base of a map that has no budget tables yet
     older.mkdir()
     for path in store.MIGRATIONS_DIR.glob("000[12]_*.sql"):
         shutil.copy(path, older)
     db = Database(settings.atlas_db_path)
     db.migrate(older)
-    assert store.month_spend(settings, clock) is None
+    assert spend.month_spend(settings, clock) is None
     assert db.pending_migrations(store.MIGRATIONS_DIR) == [3]
     map_base(settings, clock, 0.75)
     content = settings.atlas_db_path.read_bytes()
-    assert store.month_spend(settings, clock) == (0.75, 10.0)
+    assert spend.month_spend(settings, clock) == (0.75, 10.0)
     assert settings.atlas_db_path.read_bytes() == content
 
 
@@ -192,3 +194,22 @@ def test_notify_survives_an_unreadable_map_base(ctx: AppContext, settings: Setti
         [text] = weekly_points(ctx)
     assert "Dépense IA du mois" in text and "carte mondiale" not in text
     assert "DatabaseError" in caplog.text
+
+
+def test_server_does_not_load_the_map() -> None:
+    """An error in the map's growing package must never stop `goulot start`."""
+    code = "import sys, goulot.server; print('goulot.atlas.store' in sys.modules)"
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True,  # noqa: S603
+                         cwd=REPO_ROOT)
+    assert out.stdout.strip() == "False"
+
+
+def test_nothing_is_written_through_the_app_view_of_the_map(settings: Settings, clock: ManualClock) -> None:
+    map_base(settings, clock, 0.75)
+    content = settings.atlas_db_path.read_bytes()
+    db = spend._ReadOnly(settings.atlas_db_path)
+    with pytest.raises(sqlite3.OperationalError), db.transaction() as conn:
+        conn.execute("INSERT INTO settings (key, value, updated_at) VALUES ('x', 'y', 'z')")
+    assert settings.atlas_db_path.read_bytes() == content
+    with db.connect() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM settings WHERE key = 'x'").fetchone()[0] == 0

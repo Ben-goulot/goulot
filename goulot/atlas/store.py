@@ -4,11 +4,8 @@ carries a source; the app's base is never opened from here."""
 from __future__ import annotations
 
 import json
-import logging
-import sqlite3
 import time
-from collections.abc import Iterator, Sequence
-from contextlib import contextmanager
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from functools import lru_cache
@@ -24,19 +21,15 @@ from goulot.atlas.products import AtlasProduct
 from goulot.chain.identify import wikidata_labels
 from goulot.db.backup import backup
 from goulot.db.connection import Database, utcnow
-from goulot.llm.budget import Budget
 from goulot.net.allowlist import Allowlist, normalize_host
 from goulot.pipeline.corroborate import config as reliability_config
 from goulot.pipeline.corroborate import domain_reliability
-from goulot.security.clock import Clock
 from goulot.security.fs import ensure_private_dir
 from goulot.settings import CONFIG_DIR, Settings
 
 MIGRATIONS_DIR = Path(__file__).resolve().parent / "migrations"
 NAME_LANGS = ("fr", "en", "de", "zh", "ja", "ko")
 WIKIDATA_PAUSE_S = 1.0
-
-log = logging.getLogger("goulot.atlas")
 
 
 class AtlasMissing(Exception):
@@ -114,36 +107,6 @@ def open_db(settings: Settings, *, create: bool = False) -> Database:
         backup(db, settings.backup_dir, label="carte")
     db.migrate(MIGRATIONS_DIR)
     return db
-
-
-class _ReadOnly(Database):
-    """The map's base as the app reads it: the installed app and the working copy that owns the base may differ in
-    version, so nothing is created, migrated or written."""
-
-    @contextmanager
-    def connect(self) -> Iterator[sqlite3.Connection]:
-        conn = sqlite3.connect(f"{self.path.as_uri()}?mode=ro", uri=True)
-        conn.row_factory = sqlite3.Row
-        try:
-            yield conn
-        finally:
-            conn.close()
-
-
-def month_spend(settings: Settings, clock: Clock) -> tuple[float, float] | None:
-    """(spent, cap) of the map's AI budget this month; None without a map, a budget table or a readable base."""
-    try:
-        if not settings.atlas_db_path.exists():
-            return None
-        db = _ReadOnly(settings.atlas_db_path)
-        with db.connect() as conn:
-            if not conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'llm_calls'").fetchone():
-                return None
-        budget = Budget(db, clock)
-        return budget.spent("atlas"), budget.cap("atlas")
-    except (sqlite3.Error, OSError, ValueError) as exc:
-        log.warning("map base unreadable: %s", type(exc).__name__)
-        return None
 
 
 @lru_cache(maxsize=1)

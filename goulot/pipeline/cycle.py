@@ -25,7 +25,7 @@ import anthropic
 from goulot.alerts import digest, service, weekly_health
 from goulot.alerts.channels import send_email, send_telegram
 from goulot.api.context import AppContext, MissingAPIKey
-from goulot.atlas import store as atlas_store
+from goulot.atlas import spend as atlas_spend
 from goulot.collect.runner import DISRUPTION_TERMS, CycleResult, freshness, run_cycle
 from goulot.db.connection import Database, get_setting, set_setting
 from goulot.llm.budget import (
@@ -199,7 +199,7 @@ def process(ctx: AppContext, now: datetime) -> None:
 def notify(ctx: AppContext, now: datetime, changed: Sequence[tuple[str, object]], mode: WatchMode,
            personal: Sequence[tuple[str, object]] = (), legal_new: int = 0) -> int:
     spend = {b: (ctx.budget.spent(b), ctx.budget.cap(b)) for b in ("watch", "reconstruction")}
-    map_spend = atlas_store.month_spend(ctx.settings, ctx.clock)  # the map's own base, read only
+    map_spend = atlas_spend.month_spend(ctx.settings, ctx.clock)  # the map's own base, read only
     if map_spend is not None:
         spend["atlas"] = map_spend
     with ctx.db.transaction() as conn:
