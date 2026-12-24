@@ -753,3 +753,8 @@ def test_equals_sign_only_for_the_computed_sum(settings: Settings, total: dict[s
 def test_latin_local_name_is_looked_for_as_whole_words(local: str, text: str, found: bool) -> None:
     known = research.KnownSite(1, "Alpha", "", "", (local,))
     assert bool(research.mentioned_sites(text, [known])) is found
+
+
+def test_one_letter_local_name_is_never_looked_for() -> None:
+    known = research.KnownSite(1, "Alpha", "", "", ("A", "B."))
+    assert research.mentioned_sites("A company builds a new unit, plan b.", [known]) == []

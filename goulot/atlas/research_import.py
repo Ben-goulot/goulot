@@ -127,6 +127,7 @@ class _Import:
         self.product = conn.execute("SELECT * FROM atlas_products WHERE key = ?", (product_key,)).fetchone()
         if self.product is None:
             raise ValueError(f"Produit « {product_key} » absent de la carte : lancez « sync-products ».")
+        self.product_words = checks.product_words(conn)
         name = json.loads(self.product["names_json"]).get("fr", product_key)
         self.name = name[:1].upper() + name[1:]
         self.sources = {s.ref: s for s in sources}
@@ -161,7 +162,7 @@ class _Import:
         return [store.add_source(self.conn, s.url, s.publisher, s.read_on.isoformat()) for s in self.ranked(item)]
 
     def confidence(self, item: dict[str, Any], operator: str | None, group: str | None) -> str:
-        return checks.confidence([s.url for s in self.ranked(item)], operator, group)
+        return checks.confidence([s.url for s in self.ranked(item)], operator, group, self.product_words)
 
     def site_confidence(self, number: int, item: dict[str, Any]) -> str:
         """An item of a site: its company's own domain counts for it."""

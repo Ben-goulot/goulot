@@ -251,7 +251,8 @@ def mentioned_sites(report: str, known: list[KnownSite]) -> list[KnownSite]:
         if (distinctive(site.name) | distinctive(site.operator)) & words:
             return True
         # A local name in Latin letters is looked for as whole words, anything in another script as it is written.
-        if any((word := _in_latin_words(x).strip()) and f" {word} " in text for x in site.local_names if _latin(x)):
+        if any(len(word := _in_latin_words(x).strip()) > 1 and f" {word} " in text
+               for x in site.local_names if _latin(x)):
             return True
         written = (x.strip() for x in (site.name, site.operator, site.city, *site.local_names) if not _latin(x))
         return any(len(x) > 1 and fold(x) in folded for x in written)

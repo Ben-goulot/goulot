@@ -122,11 +122,17 @@ def _nobodys_words() -> frozenset[str]:
     return frozenset(_singular(w) for w in (*NOBODYS_WORDS, *countries))
 
 
-def _own_words(operator: str | None, group: str | None) -> set[str]:
+def product_words(conn: Connection) -> frozenset[str]:
+    """In the singular, every word of the products' names in the base, all languages: a product is nobody's company."""
+    return frozenset(_singular(w) for row in conn.execute("SELECT names_json FROM atlas_products")
+                     for name in json.loads(row[0]).values() for w in company_words(name))
+
+
+def _own_words(operator: str | None, group: str | None, products: frozenset[str]) -> set[str]:
     """The words of the company's names that tell it apart, as they are written."""
     found = set()
     for name in (operator or "", group or ""):
-        telling = distinctive(name) - _nobodys_words()
+        telling = distinctive(name) - _nobodys_words() - products
         found |= {w for w in company_words(name) if len(w) >= OWN_WORD_CHARS and _singular(w) in telling}
     return found
 
@@ -138,14 +144,16 @@ def _reliability(url: str, own_words: set[str]) -> float:
     return reliability
 
 
-def site_reliability(urls: Sequence[str], operator: str | None, group: str | None) -> float:
-    words = _own_words(operator, group)
+def site_reliability(urls: Sequence[str], operator: str | None, group: str | None,
+                     products: frozenset[str] = frozenset()) -> float:
+    words = _own_words(operator, group, products)
     return max((_reliability(url, words) for url in urls), default=0.0)
 
 
-def confidence(urls: Sequence[str], operator: str | None, group: str | None) -> str:
+def confidence(urls: Sequence[str], operator: str | None, group: str | None,
+               products: frozenset[str] = frozenset()) -> str:
     """One source of 0.9 or two of 0.7 from different publishers: high; one of 0.7: medium; else low."""
-    words = _own_words(operator, group)
+    words = _own_words(operator, group, products)
     found = [(_reliability(url, words), store.source_publisher(url)) for url in urls]
     fair = {publisher for reliability, publisher in found if reliability >= FAIR}
     if any(reliability >= STRONG for reliability, _ in found) or len(fair) > 1:
@@ -199,10 +207,11 @@ def _position_issue(site: SiteView, lat: float, lon: float, borders: list[dict[s
     return Issue("far_offshore", f"point en mer à {km:.0f} km des côtes ({iso2}), {limit} km au plus")
 
 
-def check_site(site: SiteView, urls: Sequence[str], borders: list[dict[str, Any]] | None) -> list[Issue]:
+def check_site(site: SiteView, urls: Sequence[str], borders: list[dict[str, Any]] | None,
+               products: frozenset[str] = frozenset()) -> list[Issue]:
     """Without coordinates, or without the borders' file, no check of the position."""
     found = []
-    if site_reliability(urls, site.operator, site.group) < FAIR:
+    if site_reliability(urls, site.operator, site.group, products) < FAIR:
         found.append(Issue("no_reliable_source", "aucune source de fiabilité 0,7 ou plus"))
     lat, lon = site.lat, site.lon
     if borders and lat is not None and lon is not None and (problem := _position_issue(site, lat, lon, borders)):
@@ -417,18 +426,19 @@ def run_checks(conn: Connection, borders: list[dict[str, Any]] | None, now: date
             twins.setdefault(one, set()).add(other)
             said = f"avec le site {other} ({DUPLICATE_REASONS[reason]})"
             pairs.setdefault(one, []).append(Issue("probable_duplicate", said))
+    words = product_words(conn)
     failures: list[Failure] = []
     ok, counted, contradicted, unknown = 0, set(), set(), 0
     for view, row in sites:
         mine = urls.get(view.id, [])
-        problems = check_site(view, mine, borders)
+        problems = check_site(view, mine, borders, words)
         notes = [n for n in json.loads(row["issues_json"]) if n.get("code") not in OWNED]
         codes = {n.get("code") for n in notes}
         if "contradiction" in codes:
             contradicted.add(view.id)
         unknown += "status_unknown" in codes
         notes += [{"code": i.code, "detail": i.detail} for i in [*problems, *pairs.get(view.id, [])]]
-        trust = "low" if problems else confidence(mine, view.operator, view.group)
+        trust = "low" if problems else confidence(mine, view.operator, view.group, words)
         _write(conn, "atlas_sites", view.id, "failed" if problems else "ok", trust, notes)
         failures += [Failure(i.code, view.id, view.name, view.country_iso2, i.detail) for i in problems]
         if not problems:

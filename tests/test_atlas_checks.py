@@ -7,15 +7,17 @@ import json
 import random
 import sqlite3
 import time
+from datetime import date
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from goulot.atlas import checks, store
+from goulot.atlas import checks, research_import, store
 from goulot.atlas import export as atlas_export
 from goulot.atlas.checks import SiteView
 from goulot.atlas.registries import ImportReport, us_epa
+from goulot.atlas.research import ReportSource
 from goulot.chain import geo
 from goulot.cli import atlas as atlas_cli
 from goulot.cli import main as cli
@@ -118,6 +120,24 @@ def test_countries_and_trade_words_are_nobodys_domain(operator: str, host: str) 
 
 def test_the_word_that_tells_a_company_apart_is_still_its_domain() -> None:
     assert checks.site_reliability(["https://lantern.com/a"], "Lantern Petroleum", None) == 0.7
+
+
+def test_product_names_never_own_a_domain(tmp_path: Path) -> None:
+    db = atlas_db(tmp_path)
+    ensure = {"methanol": "https://methanol.com/a", "zorglonium": "https://zorglonium.com/a"}
+    numbers = {word: add(db, f"Salalah {word}", operator=f"Salalah {word.title()}", urls=(url,))
+               for word, url in ensure.items()}
+    own = add(db, "Salalah own", operator="Salalah Zorglonium", urls=("https://salalah.com/a",))
+    with db.transaction() as conn:  # the words come from the base, in every language, not from a list in the code
+        conn.execute("UPDATE atlas_products SET names_json = json_set(names_json, '$.de', 'Zorglonium')")
+    run(db)
+    states = {n: one(db, "SELECT check_state FROM atlas_sites WHERE id = ?", n) for n in (*numbers.values(), own)}
+    assert states == {numbers["methanol"]: "failed", numbers["zorglonium"]: "failed", own: "ok"}
+    source = ReportSource("src1", "https://methanol.com/a", "Example", date(2026, 12, 20))
+    said = site("Imported", operator="Salalah Methanol")
+    with db.transaction() as conn:
+        research_import.import_structured(conn, output(said), [source], "methanol", "china", "ab" * 32, NOW)
+    assert one(db, "SELECT confidence FROM atlas_sites WHERE name = 'Imported'") == "low"
 
 
 @pytest.mark.parametrize(("host", "label"), [
