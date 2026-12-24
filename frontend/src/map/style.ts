@@ -1,5 +1,8 @@
-// Map conventions (docs/SPEC.md, section 8, « Carte »). Color is never the only code: each type has its own shape,
-// and every marker a dark 1.5 px outline. Okabe-Ito palette, readable with red-green color blindness; vermilion is
+import { NODE_TYPE } from "../chain/types";
+import type { IconName } from "./icons";
+
+// Map conventions (docs/SPEC.md, section 8, « Carte »). Color is never the only code: each kind of site has its own
+// icon, on a disc with a dark 1.5 px outline. Okabe-Ito palette, readable with red-green color blindness; vermilion is
 // kept for alerts only.
 
 export const VERMILION = "#D55E00";
@@ -8,36 +11,79 @@ export const OUTLINE = "#1A1A1A";
 export const FLOW = "#3D3D3D";
 export const COUNTRY = "#0072B2";
 
-export type Shape = "square" | "circle" | "triangle" | "diamond" | "hexagon" | "ring";
 export type LegendKey = "plant" | "port" | "mine" | "recycler" | "passage" | "trader" | "country" | "flow" | "event" | "zone" | "hotspot";
+export type SiteKind = "plant" | "refinery" | "port" | "airport" | "mine" | "well" | "recycler" | "passage" | "distributor" | "warehouse" | "storage" | "company" | "other";
 
-export const KIND: Record<string, { legend: LegendKey; shape: Shape; color: string }> = {
-  plant: { legend: "plant", shape: "square", color: "#0072B2" },
-  port: { legend: "port", shape: "circle", color: "#56B4E9" },
-  mine: { legend: "mine", shape: "triangle", color: "#000000" },
-  recycler: { legend: "recycler", shape: "diamond", color: "#009E73" },
-  chokepoint: { legend: "passage", shape: "hexagon", color: "#CC79A7" },
-  waterway: { legend: "passage", shape: "hexagon", color: "#CC79A7" },
-  distributor: { legend: "trader", shape: "ring", color: GREY },
-  company: { legend: "trader", shape: "ring", color: GREY },
+const WHITE = "#FFFFFF";
+
+/** One color per trade, one icon per kind; « ink » is the icon's color, light or dark, whichever reads on the disc. */
+export const KIND: Record<SiteKind, { legend: LegendKey | null; icon: IconName; color: string; ink: string }> = {
+  plant: { legend: "plant", icon: "factory", color: "#0072B2", ink: WHITE },
+  refinery: { legend: "plant", icon: "refinery", color: "#0072B2", ink: WHITE },
+  port: { legend: "port", icon: "cargo-ship", color: "#56B4E9", ink: OUTLINE },
+  airport: { legend: "port", icon: "plane", color: "#56B4E9", ink: OUTLINE },
+  mine: { legend: "mine", icon: "shovel", color: "#000000", ink: WHITE },
+  well: { legend: "mine", icon: "derrick", color: "#000000", ink: WHITE },
+  recycler: { legend: "recycler", icon: "recycle", color: "#009E73", ink: WHITE },
+  passage: { legend: "passage", icon: "barge", color: "#CC79A7", ink: OUTLINE },
+  distributor: { legend: "trader", icon: "truck", color: GREY, ink: WHITE },
+  warehouse: { legend: "trader", icon: "warehouse", color: GREY, ink: WHITE },
+  storage: { legend: "trader", icon: "tank", color: GREY, ink: WHITE },
+  company: { legend: "trader", icon: "office", color: GREY, ink: WHITE },
+  other: { legend: null, icon: "dot", color: GREY, ink: WHITE },
 };
 
-/** Sites of Ma chaîne take the shape of their role. */
-export const ROLE_KIND: Record<string, string> = {
+/** Sites of Ma chaîne take the icon of their role. */
+export const ROLE_KIND: Record<string, SiteKind> = {
   producer: "plant",
   processor: "plant",
   port: "port",
   distributor: "distributor",
-  warehouse: "distributor",
+  warehouse: "warehouse",
 };
 
+const TYPE_KIND: Record<string, SiteKind> = {
+  plant: "plant",
+  port: "port",
+  mine: "mine",
+  recycler: "recycler",
+  chokepoint: "passage",
+  waterway: "passage",
+  distributor: "distributor",
+  company: "company",
+};
+
+/** Kinds that a chain has no type for: the name of the site tells them (its product too, for a well). */
+const BY_NAME: { kind: SiteKind; label: string; from: string[]; pattern: RegExp }[] = [
+  { kind: "airport", label: "Aéroport", from: ["port", "distributor", "other"], pattern: /a[ée]roport|\bairport\b/i },
+  { kind: "refinery", label: "Raffinerie", from: ["plant"], pattern: /\braffinerie|\brefinery\b/i },
+  { kind: "well", label: "Puits de pétrole ou de gaz", from: ["mine"], pattern: /\b(p[ée]trol\w*|gaz|gas|oil|crude)\b/i },
+  { kind: "warehouse", label: "Entrepôt", from: ["distributor", "other"], pattern: /\bentrep[ôo]t|\bwarehouse\b/i },
+  { kind: "storage", label: "Stockage", from: ["port", "distributor", "other"], pattern: /\bstockage|\bd[ée]p[ôo]t|\bstorage\b/i },
+];
+
+export type SiteNode = { node_type: string; name?: string; product?: string };
+
+function byName(n: SiteNode) {
+  const text = n.node_type === "mine" ? `${n.name ?? ""} ${n.product ?? ""}` : (n.name ?? "");
+  return BY_NAME.find((r) => r.from.includes(n.node_type) && r.pattern.test(text));
+}
+
+export function kindOf(n: SiteNode): SiteKind {
+  return byName(n)?.kind ?? TYPE_KIND[n.node_type] ?? "other";
+}
+
+export function kindLabel(n: SiteNode): string {
+  return byName(n)?.label ?? NODE_TYPE[n.node_type] ?? n.node_type;
+}
+
 export const LEGEND: { key: LegendKey; label: string }[] = [
-  { key: "plant", label: "Usine" },
-  { key: "port", label: "Port" },
-  { key: "mine", label: "Mine" },
+  { key: "plant", label: "Usine, raffinerie" },
+  { key: "port", label: "Port, aéroport" },
+  { key: "mine", label: "Mine, puits" },
   { key: "recycler", label: "Recycleur" },
   { key: "passage", label: "Détroit, fleuve" },
-  { key: "trader", label: "Distributeur, entreprise" },
+  { key: "trader", label: "Distributeur, entrepôt, entreprise" },
   { key: "country", label: "Pays producteur" },
   { key: "flow", label: "Flux" },
   { key: "event", label: "Événement" },
@@ -61,17 +107,22 @@ export const MODE_DASH: Record<string, "sea" | "solid" | "dotted"> = {
   unknown: "dotted",
 };
 
-export function legendOf(nodeType: string): LegendKey | null {
-  return KIND[nodeType]?.legend ?? null;
+export function legendOf(n: SiteNode): LegendKey | null {
+  return KIND[kindOf(n)].legend;
 }
 
-export function counts(
-  nodes: { node_type: string }[],
-  extra: Partial<Record<LegendKey, number>>,
-): Record<LegendKey, number> {
+/** Icons of a legend entry: those the map shows, or the usual one when it shows none. */
+export function kindsShown(key: LegendKey, nodes: SiteNode[]): SiteKind[] {
+  const all = (Object.keys(KIND) as SiteKind[]).filter((k) => KIND[k].legend === key);
+  const present = new Set(nodes.map(kindOf));
+  const shown = all.filter((k) => present.has(k));
+  return shown.length > 0 ? shown : all.slice(0, 1);
+}
+
+export function counts(nodes: SiteNode[], extra: Partial<Record<LegendKey, number>>): Record<LegendKey, number> {
   const out = Object.fromEntries(LEGEND.map((l) => [l.key, 0])) as Record<LegendKey, number>;
   for (const n of nodes) {
-    const key = legendOf(n.node_type);
+    const key = legendOf(n);
     if (key) out[key] += 1;
   }
   for (const [k, v] of Object.entries(extra)) out[k as LegendKey] += v ?? 0;

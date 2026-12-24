@@ -2,7 +2,8 @@ import * as maplibregl from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
 import workerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?url";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { clip, CONFIDENCE, COORD_SOURCE, NODE_TYPE, safeHref, type CoordSource } from "../chain/types";
+import { clip, CONFIDENCE, COORD_SOURCE, safeHref, type CoordSource } from "../chain/types";
+import { GLYPH } from "./icons";
 import {
   COUNTRY,
   counts,
@@ -11,6 +12,9 @@ import {
   FLOW,
   GREY,
   KIND,
+  kindLabel,
+  kindOf,
+  kindsShown,
   LEGEND,
   legendOf,
   loadHidden,
@@ -20,7 +24,7 @@ import {
   saveHidden,
   VERMILION,
   type LegendKey,
-  type Shape,
+  type SiteKind,
 } from "./style";
 
 // The worker is served by Goulot itself (worker-src 'self'); tiles and style come from OpenFreeMap, the only
@@ -92,44 +96,47 @@ const countryName = (() => {
   }
 })();
 
-function svgShape(shape: Shape, fill: string, stroke: string, width: number, dashed: boolean): SVGElement {
-  const svg = document.createElementNS(SVG, "svg");
-  svg.setAttribute("viewBox", "0 0 24 24");
-  svg.setAttribute("width", "24");
-  svg.setAttribute("height", "24");
-  svg.setAttribute("aria-hidden", "true");
-  const el = document.createElementNS(SVG, shape === "square" ? "rect" : shape === "circle" || shape === "ring" ? "circle" : "polygon");
-  if (shape === "square") {
-    el.setAttribute("x", "4");
-    el.setAttribute("y", "4");
-    el.setAttribute("width", "16");
-    el.setAttribute("height", "16");
-  } else if (shape === "circle" || shape === "ring") {
-    el.setAttribute("cx", "12");
-    el.setAttribute("cy", "12");
-    el.setAttribute("r", "8");
-  } else {
-    const points = { triangle: "12,3 21,20 3,20", diamond: "12,2 22,12 12,22 2,12", hexagon: "12,2 21,7 21,17 12,22 3,17 3,7" }[shape];
-    el.setAttribute("points", points);
-  }
-  el.setAttribute("fill", fill);
-  el.setAttribute("stroke", stroke);
-  el.setAttribute("stroke-width", String(width));
+function svgNode(tag: string, attributes: Record<string, string>): SVGElement {
+  const el = document.createElementNS(SVG, tag);
+  for (const [name, value] of Object.entries(attributes)) el.setAttribute(name, value);
+  return el;
+}
+
+/** Legend square of an area: a producing country, an alert zone. */
+function svgSquare(fill: string, stroke: string, width: number, dashed: boolean): SVGElement {
+  const svg = svgNode("svg", { viewBox: "0 0 24 24", "aria-hidden": "true" });
+  const el = svgNode("rect", { x: "4", y: "4", width: "16", height: "16", fill, stroke, "stroke-width": String(width) });
   if (dashed) el.setAttribute("stroke-dasharray", "3 2");
   svg.appendChild(el);
   return svg;
 }
 
-function nodeMarker(nodeType: string, approximate: boolean, mine: boolean): HTMLButtonElement {
-  const look = KIND[nodeType] ?? { shape: "circle" as Shape, color: GREY };
+/** The disc under a site's icon or an event's letter: same size for both. */
+function disc(fill: string, stroke: string, width: number, dashed: boolean): SVGElement {
+  const svg = svgNode("svg", { viewBox: "-2 -2 28 28", width: "28", height: "28", "aria-hidden": "true" });
+  const circle = svgNode("circle", { cx: "12", cy: "12", r: String(13.9 - width / 2), fill, stroke, "stroke-width": String(width) });
+  if (dashed) circle.setAttribute("stroke-dasharray", "3.4 2.2");
+  svg.appendChild(circle);
+  return svg;
+}
+
+/** The icon of a kind of site: on a white, dashed disc when the place is approximate, thick black outline for Ma chaîne. */
+function siteDisc(kind: SiteKind, approximate: boolean, mine: boolean): SVGElement {
+  const look = KIND[kind];
+  const ink = approximate ? OUTLINE : look.ink;
+  const svg = approximate ? disc("#FFFFFF", look.color, 2.2, true) : disc(look.color, mine ? "#000000" : OUTLINE, mine ? 3 : 1.5, false);
+  for (const d of GLYPH[look.icon].fill) svg.appendChild(svgNode("path", { d, fill: ink, "fill-rule": "evenodd" }));
+  for (const d of GLYPH[look.icon].line) {
+    svg.appendChild(svgNode("path", { d, fill: "none", stroke: ink, "stroke-width": "1.9", "stroke-linecap": "round", "stroke-linejoin": "round" }));
+  }
+  return svg;
+}
+
+function siteMarker(kind: SiteKind, approximate: boolean, mine: boolean): HTMLButtonElement {
   const button = document.createElement("button");
   button.type = "button";
   button.className = mine ? "map-marker mine" : "map-marker";
-  let svg: SVGElement;
-  if (look.shape === "ring") svg = svgShape("ring", "#FFFFFF", look.color, 3.5, approximate);
-  else if (approximate) svg = svgShape(look.shape, "#FFFFFF", look.color, 2.5, true);
-  else svg = svgShape(look.shape, look.color, mine ? "#000000" : OUTLINE, mine ? 3.5 : 1.5, false);
-  button.appendChild(svg);
+  button.appendChild(siteDisc(kind, approximate, mine));
   if (mine) {
     const badge = document.createElement("span");
     badge.className = "map-badge";
@@ -144,14 +151,9 @@ function eventMarker(e: MapEvent): HTMLButtonElement {
   const button = document.createElement("button");
   button.type = "button";
   button.className = "map-marker event";
-  const svg = svgShape("circle", look.filled ? look.color : "#FFFFFF", look.filled ? OUTLINE : look.color, look.filled ? 1.5 : 2.5, look.dashed);
-  const text = document.createElementNS(SVG, "text");
-  text.setAttribute("x", "12");
-  text.setAttribute("y", "16");
-  text.setAttribute("text-anchor", "middle");
-  text.setAttribute("font-size", "12");
-  text.setAttribute("font-weight", "700");
-  text.setAttribute("fill", look.filled ? "#FFFFFF" : look.color === GREY ? "#3D3D3D" : VERMILION);
+  const svg = look.filled ? disc(look.color, OUTLINE, 1.5, look.dashed) : disc("#FFFFFF", look.color, 2.5, look.dashed);
+  const fill = look.filled ? "#FFFFFF" : look.color === GREY ? "#3D3D3D" : VERMILION;
+  const text = svgNode("text", { x: "12", y: "17.4", "text-anchor": "middle", "font-size": "15", "font-weight": "700", fill });
   text.textContent = e.status === "ongoing" ? "!" : e.letter;
   svg.appendChild(text);
   button.appendChild(svg);
@@ -211,7 +213,7 @@ function nodeRows(n: MapNode, events: MapEvent[]): string[] {
   const current = events.filter((e) => e.node_keys.includes(n.node_key) && e.status !== "ended");
   return [
     clip(n.name, 80),
-    `${NODE_TYPE[n.node_type] ?? n.node_type}${n.product ? ` · ${clip(n.product, 60)}` : ""}`,
+    `${kindLabel(n)}${n.product ? ` · ${clip(n.product, 60)}` : ""}`,
     countryName(n.country_iso2),
     n.global_share_pct !== null ? `Part mondiale : ${n.global_share_pct} %` : "Part mondiale inconnue",
     `Confiance : ${CONFIDENCE[n.confidence]}`,
@@ -358,18 +360,18 @@ export function ChainMap(props: {
       markers.push(new maplibregl.Marker({ element: el }).setLngLat([lon, lat]).addTo(map));
     };
     for (const n of data.nodes) {
-      const key = legendOf(n.node_type);
+      const key = legendOf(n);
       if (key && hidden.has(key)) continue;
       const approximate = n.coord_source === "country" || n.coord_source === "none";
       const inZones = data.zones.filter((z) => n.exposed_by.includes(z.id));
       const rows = [...nodeRows(n, data.events), ...(inZones.length ? [`Dans une zone d'alerte : ${inZones.map((z) => z.label).join(" ; ")}`] : [])];
-      const el = nodeMarker(n.node_type, approximate, false);
+      const el = siteMarker(kindOf(n), approximate, false);
       if (inZones.length) el.classList.add("exposed");
       add(el, n.lon, n.lat, `${rows[0]}, ${rows[1]}${inZones.length ? ", dans une zone d'alerte" : ""}`, rows, { kind: "node", key: n.node_key });
     }
     for (const s of props.mine ?? []) {
       const rows = [clip(s.name, 80), `Site de Ma chaîne${s.city ? ` · ${clip(s.city, 60)}` : ""}`, countryName(s.country_iso2)];
-      add(nodeMarker(ROLE_KIND[s.role] ?? "distributor", false, true), s.lon, s.lat, `${rows[0]}, site de Ma chaîne`, rows, { kind: "mine", id: s.id });
+      add(siteMarker(ROLE_KIND[s.role] ?? "distributor", false, true), s.lon, s.lat, `${rows[0]}, site de Ma chaîne`, rows, { kind: "mine", id: s.id });
     }
     // Zone labels: one column per spot, beside its centre, so that labels never pile up and the zone stays visible.
     const spots = new Map<string, MapZone[]>();
@@ -429,15 +431,15 @@ export function ChainMap(props: {
         {LEGEND.map((l) => (
           <label key={l.key} className={legendCounts[l.key] === 0 ? "muted" : undefined}>
             <input type="checkbox" checked={!hidden.has(l.key)} onChange={() => toggle(l.key)} />
-            <LegendSwatch k={l.key} /> {l.label} <span className="mono">({legendCounts[l.key]})</span>
+            <LegendSwatch k={l.key} kinds={kindsShown(l.key, data.nodes)} /> {l.label} <span className="mono">({legendCounts[l.key]})</span>
           </label>
         ))}
         {props.mine && props.mine.length > 0 && (
           <span className="map-legend-note">
-            <LegendSwatch k="me" /> Site de Ma chaîne (coffre ouvert)
+            <LegendSwatch k="me" kinds={[]} /> Site de Ma chaîne (coffre ouvert)
           </span>
         )}
-        <span className="map-legend-note">Forme creuse en pointillés : position approximative · trait vermillon : flux exposé</span>
+        <span className="map-legend-note">Rond blanc en pointillés : position approximative · trait vermillon : flux exposé</span>
       </fieldset>
       <div className="map" ref={box} role="region" aria-label="Carte de la chaîne : sites, flux, pays producteurs et événements" />
       {detail}
@@ -445,26 +447,23 @@ export function ChainMap(props: {
   );
 }
 
-function LegendSwatch(props: { k: LegendKey | "me" }) {
+function LegendSwatch(props: { k: LegendKey | "me"; kinds: SiteKind[] }) {
   const ref = useRef<HTMLSpanElement | null>(null);
+  const kinds = props.kinds.join(" ");
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
-    el.replaceChildren();
-    const nodeType = Object.entries(KIND).find(([, v]) => v.legend === props.k)?.[0];
-    if (props.k === "me") el.appendChild(svgShape("square", KIND.plant.color, "#000000", 3.5, false));
-    else if (nodeType) el.appendChild(svgShape(KIND[nodeType].shape, KIND[nodeType].shape === "ring" ? "#FFFFFF" : KIND[nodeType].color, KIND[nodeType].shape === "ring" ? GREY : OUTLINE, KIND[nodeType].shape === "ring" ? 3.5 : 1.5, false));
-    else if (props.k === "event") el.appendChild(svgShape("circle", VERMILION, OUTLINE, 1.5, false));
-    else if (props.k === "zone" || props.k === "hotspot") el.appendChild(svgShape("square", "#F7D4BC", VERMILION, 2, props.k === "hotspot"));
-    else if (props.k === "country") el.appendChild(svgShape("square", "#7FB2D6", "#7FB2D6", 1, false));
+    if (kinds) el.replaceChildren(...kinds.split(" ").map((k) => siteDisc(k as SiteKind, false, false)));
+    else if (props.k === "me") el.replaceChildren(siteDisc("plant", false, true));
+    else if (props.k === "event") el.replaceChildren(disc(VERMILION, OUTLINE, 1.5, false));
+    else if (props.k === "zone" || props.k === "hotspot") el.replaceChildren(svgSquare("#F7D4BC", VERMILION, 2, props.k === "hotspot"));
+    else if (props.k === "country") el.replaceChildren(svgSquare("#7FB2D6", "#7FB2D6", 1, false));
     else {
-      const svg = svgShape("square", "none", "none", 0, false);
-      const line = document.createElementNS(SVG, "line");
-      for (const [k, v] of Object.entries({ x1: "2", y1: "12", x2: "22", y2: "12", stroke: FLOW, "stroke-width": "2.5", "stroke-dasharray": "4 3" })) line.setAttribute(k, v);
-      svg.appendChild(line);
-      el.appendChild(svg);
+      const svg = svgNode("svg", { viewBox: "0 0 24 24", "aria-hidden": "true" });
+      svg.appendChild(svgNode("line", { x1: "2", y1: "12", x2: "22", y2: "12", stroke: FLOW, "stroke-width": "2.5", "stroke-dasharray": "4 3" }));
+      el.replaceChildren(svg);
     }
-  }, [props.k]);
+  }, [props.k, kinds]);
   return <span className="map-swatch" ref={ref} aria-hidden="true" />;
 }
 
