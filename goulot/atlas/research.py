@@ -6,6 +6,7 @@ A report is data from outside, never an instruction."""
 from __future__ import annotations
 
 import ipaddress
+import json
 import re
 import unicodedata
 from collections.abc import Sequence
@@ -55,6 +56,7 @@ class KnownSite:
     name: str
     operator: str
     city: str
+    local_names: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -203,14 +205,15 @@ def _zone(iso2: str) -> str | None:
 
 
 def _zone_sites(conn: Connection, zone: str) -> list[Row]:
-    rows = conn.execute("SELECT id, name, operator, city, country_iso2, recorded_at FROM atlas_sites "
+    rows = conn.execute("SELECT id, name, operator, city, country_iso2, local_names_json FROM atlas_sites "
                         "WHERE merged_into IS NULL ORDER BY id").fetchall()
     return [r for r in rows if _zone(r["country_iso2"]) == zone]
 
 
 def known_sites(conn: Connection, zone: str) -> list[KnownSite]:
     """Every site of the zone, whatever it makes."""
-    return [KnownSite(r["id"], r["name"], r["operator"] or "", r["city"]) for r in _zone_sites(conn, zone)]
+    return [KnownSite(r["id"], r["name"], r["operator"] or "", r["city"], tuple(json.loads(r["local_names_json"])))
+            for r in _zone_sites(conn, zone)]
 
 
 def makers(conn: Connection, zone: str, product_key: str) -> list[KnownSite]:
@@ -235,7 +238,7 @@ def _in_latin_words(text: str) -> str:
 
 def mentioned_sites(report: str, known: list[KnownSite]) -> list[KnownSite]:
     """The known sites the report may speak of: cited by their number, or by their town, a word that tells their name
-    or operator apart, or a writing in another script. The others would only weigh on the request."""
+    or operator apart, a writing in another script or a local name. The others would only weigh on the request."""
     cited = {int(n) for group in _CITED.findall(report) for n in re.findall(r"\d+", group)}
     text, folded = _in_latin_words(report), fold(report)
     words = set(text.split())
@@ -247,8 +250,8 @@ def mentioned_sites(report: str, known: list[KnownSite]) -> list[KnownSite]:
             return True
         if (distinctive(site.name) | distinctive(site.operator)) & words:
             return True
-        return any(not _latin(x) and len(x.strip()) > 1 and fold(x.strip()) in folded
-                   for x in (site.name, site.operator, site.city))
+        written = [x for x in (site.name, site.operator, site.city) if not _latin(x)] + list(site.local_names)
+        return any(len(x.strip()) > 1 and fold(x.strip()) in folded for x in written)
 
     return [site for site in known if named(site)]
 
@@ -290,8 +293,14 @@ def _cell(text: str) -> str:
     return escape(scrub(one_line(text, TEXT_CHARS)).replace("|", "/"))
 
 
+def _named(site: KnownSite) -> str:
+    """The name, then two local names at most: « Example Chemical Ningbo (示例化工) »."""
+    local = ", ".join(_cell(name) for name in site.local_names[:2])
+    return f"{_cell(site.name)} ({local})" if local else _cell(site.name)
+
+
 def _known_lines(known: Sequence[KnownSite]) -> str:
-    return "\n".join(f"{s.id} | {_cell(s.name)} | {_cell(s.operator)} | {_cell(s.city)}" for s in known)
+    return "\n".join(f"{s.id} | {_named(s)} | {_cell(s.operator)} | {_cell(s.city)}" for s in known)
 
 
 def render_brief(product: AtlasProduct, zone: str, known: list[KnownSite], today: date, first: bool) -> str:

@@ -6,6 +6,7 @@ import json
 import math
 import re
 from collections.abc import Collection, Sequence
+from dataclasses import dataclass
 from datetime import datetime
 from sqlite3 import Connection, Row
 from typing import Any
@@ -86,7 +87,8 @@ def _named(identity: Any) -> tuple[str, str]:
 
 def _find_site(conn: Connection, number: int, identity: Any) -> int | None:
     """The same number in the same registry; else the same name, country and town (without a town: the same operator);
-    among several, the same operator, then the same map number."""
+    among several, the same operator, then the same map number. Without town nor operator: the only site of that name
+    in that country."""
     if not (isinstance(identity, dict) and isinstance(identity.get("registry"), dict)
             and all(isinstance(identity.get(k), str) for k in ("name", "operator", "town", "country"))):
         return None
@@ -96,8 +98,11 @@ def _find_site(conn: Connection, number: int, identity: Any) -> int | None:
     held = identity["registry"].items()
     found = [r for r in rows if any(json.loads(r["registry_ids_json"]).get(k) == v for k, v in held)]
     if not found:
-        found = [r for r in rows if fold(r["name"]) == name and r["country_iso2"] == identity["country"]
-                 and (fold(r["city"]) == town if town else fold(r["operator"] or "") == operator)]
+        named = [r for r in rows if fold(r["name"]) == name and r["country_iso2"] == identity["country"]]
+        if not town and not operator:
+            return int(named[0]["id"]) if len(named) == 1 else None
+        found = [r for r in named
+                 if (fold(r["city"]) == town if town else fold(r["operator"] or "") == operator)]
     if len(found) > 1:
         found = [r for r in found if fold(r["operator"] or "") == operator] or found
     if len(found) > 1:
@@ -106,6 +111,14 @@ def _find_site(conn: Connection, number: int, identity: Any) -> int | None:
 
 
 # --- the import -------------------------------------------------------------------------------------------
+@dataclass(frozen=True)
+class _Lines:
+    """The lines of a plant behind one total: as written, with their sources."""
+
+    detail: str
+    source_ids: list[int]
+
+
 class _Import:
     """One report entering the map, inside the caller's transaction."""
 
@@ -282,18 +295,16 @@ class _Import:
                     self.add_capacity(number, cap, batch_id)
                 continue
             batch_id = lines[0][1]
+            detail = " + ".join(f"{_written(c['value'], c['low'], c['high'], self._unit(c))} "
+                                f"({one_line(c['process'], TEXT_CHARS)})" for c, _ in lines)
+            added = _Lines(detail, list(dict.fromkeys(i for c, _ in lines for i in self.source_ids(c))))
             totals = [(c, b) for c, b in group if not one_line(c["process"], TEXT_CHARS)]
-            if totals:
-                rows = [self.add_capacity(number, cap, b) for cap, b in totals]
-                row_id = rows[0]
+            if totals:  # the report's own total: the lines are noted on the first one only
+                for i, (cap, b) in enumerate(totals):
+                    self.add_capacity(number, cap, b, lines=None if i else added)
             else:
                 confidence = min((self.confidence(c) for c, _ in lines), key=CONFIDENCES.index)
-                row_id = self.add_capacity(number, total, batch_id, confidence)
-            if row_id is not None:
-                detail = " + ".join(f"{_written(c['value'], c['low'], c['high'], self._unit(c))} "
-                                    f"({one_line(c['process'], TEXT_CHARS)})" for c, _ in lines)
-                source_ids = list(dict.fromkeys(i for c, _ in lines for i in self.source_ids(c)))
-                self.note("atlas_capacities", row_id, "sum_of_lines", detail, batch_id, source_ids=source_ids)
+                self.add_capacity(number, total, batch_id, confidence, added)
 
     def _sum(self, lines: list[dict[str, Any]]) -> dict[str, Any] | None:
         """One entry for the lines, in the first one's unit; None when they cannot be added."""
@@ -310,10 +321,10 @@ class _Import:
                 total[field] = round(sum(v for v in said if v is not None), 9)
         return total
 
-    def add_capacity(self, number: int, cap: dict[str, Any], batch_id: int,
-                     confidence: str | None = None) -> int | None:
-        """The same figure is not repeated; a different one for the same year, form and nature is only noted. Returns
-        the row that holds the figure, or the one it contradicts."""
+    def add_capacity(self, number: int, cap: dict[str, Any], batch_id: int, confidence: str | None = None,
+                     lines: _Lines | None = None) -> None:
+        """The same figure is not repeated; a different one for the same year, form and nature is only noted. The
+        lines behind a total are noted on the row that holds it, or told by the contradiction."""
         amounts = _amounts(cap)
         unit = self._unit(cap)
         form, basis = _word(cap["form"]), _word(cap["basis"]) or "capacity"
@@ -325,15 +336,17 @@ class _Import:
             given = [r for r in alike if (r["value"], r["value_low"], r["value_high"]) != (None, None, None)]
             for row in given:
                 if _same_amounts(row, said, unit):
-                    return int(row["id"])
+                    self._note_lines(row["id"], lines, batch_id)
+                    return
             if given:
                 kept = _written(given[0]["value"], given[0]["value_low"], given[0]["value_high"], given[0]["unit"])
                 read = _written(cap["value"], cap["low"], cap["high"], unit)
-                self.note("atlas_capacities", given[0]["id"], "contradiction", f"value : {kept} / {read}", batch_id,
+                detail = f"value : {kept} / {read}" + (f" = {lines.detail}" if lines else "")
+                self.note("atlas_capacities", given[0]["id"], "contradiction", detail, batch_id,
                           source_id=self.source_ids(cap)[0])
-                return int(given[0]["id"])
+                return
         elif self._has_capacity(number, "AND basis = 'planned'" if basis == "planned" else "AND basis <> 'planned'"):
-            return None
+            return
         row_id = store.add_capacity(self.conn, store.CapacityIn(
             site_id=number, product_key=self.product["key"], value=cap["value"], value_low=cap["low"],
             value_high=cap["high"], unit=unit, form=form, year=cap["year"], basis=basis,
@@ -341,7 +354,11 @@ class _Import:
             confidence=confidence or self.confidence(cap)), batch_id, self.now)
         self.capacities += 1
         self.completed.add(number)
-        return row_id
+        self._note_lines(row_id, lines, batch_id)
+
+    def _note_lines(self, row_id: int, lines: _Lines | None, batch_id: int) -> None:
+        if lines:
+            self.note("atlas_capacities", row_id, "sum_of_lines", lines.detail, batch_id, source_ids=lines.source_ids)
 
     def ensure_capacity_row(self, number: int, said: dict[str, Any], batch_id: int) -> None:
         """A row without any value: « makes this product, capacity unknown ». A project does not make it yet."""

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -199,6 +200,10 @@ IDENTITY = {"name": "Usine", "operator": "Example Chemical", "town": "Ningbo", "
     ([{"name": "Usine", "city": "Ningbo", "operator": "Other"},
       {"name": "Usine", "city": "Ningbo", "operator": "Example Chemical"}], IDENTITY, 1),
     ([{"name": "Usine", "city": "Ningbo"}, {"name": "Usine", "city": "Ningbo"}], IDENTITY, "same number"),
+    # neither town nor operator: the only site of that name and country
+    ([{"name": "Usine", "city": "Yulin", "operator": "Other"}], {**IDENTITY, "town": "", "operator": ""}, 0),
+    ([{"name": "Usine", "city": "Yulin"}, {"name": "Usine", "city": "Ningbo", "operator": "Other"}],
+     {**IDENTITY, "town": "", "operator": ""}, None),
 ])
 def test_known_site_is_found_again(settings: Settings, base: list[dict[str, Any]], identity: dict[str, Any],
                                    found: int | str | None) -> None:
@@ -620,3 +625,109 @@ def test_precision_becomes_region_with_a_province(settings: Settings) -> None:
         conn.execute("UPDATE atlas_sites SET lat = NULL, lon = NULL, city = '', province = '', precision = 'country'")
     import_(db, output(site(known_id=str(number), province="Shaanxi")))
     assert rows(db, "SELECT province, precision FROM atlas_sites") == [{"province": "Shaanxi", "precision": "region"}]
+
+
+# --- what was left: errors, lost sendings, notes and local names -------------------------------------------
+def test_database_error_is_never_an_unreadable_answer(settings: Settings, monkeypatch: pytest.MonkeyPatch,
+                                                      capsys: pytest.CaptureFixture[str]) -> None:
+    db = prepare(settings)
+    first = put_report(settings)
+    second = put_report(settings, report("Une usine à Rotterdam"), "ammonia-europe-2026-12-20.md")
+    backend = ReplayBatchBackend(responses={first: message(output(site())),
+                                            second: message(output(site(country_iso2="NL")))})
+    run_next(settings, monkeypatch, backend)
+    tried: list[str] = []
+    real = research_import.import_structured
+
+    def locked(*args: Any) -> Any:
+        tried.append(args[3])
+        raise sqlite3.OperationalError("database is\nlocked")
+
+    monkeypatch.setattr(research_import, "import_structured", locked)
+    capsys.readouterr()
+    run_next(settings, monkeypatch, backend)
+    out = capsys.readouterr().out
+    assert ("La carte n'a pas pu enregistrer « ammonia-europe-2026-12-20.md » (database is locked). Rien n'est "
+            "perdu : relancez `./bin/goulot atlas next`.") in out
+    assert "Supprimez" not in out and "illisible" not in out
+    assert tried == ["ammonia"] and len(structures(settings)) == 2  # the imports of this run stop there
+    assert [r["state"] for r in rows(db, "SELECT state FROM atlas_reports")] == ["structured", "structured"]
+    monkeypatch.setattr(research_import, "import_structured", real)
+    run_next(settings, monkeypatch, backend)
+    assert [r["state"] for r in rows(db, "SELECT state FROM atlas_reports")] == ["imported", "imported"]
+
+
+def test_foreign_batch_never_keeps_a_lost_report_submitted(settings: Settings, monkeypatch: pytest.MonkeyPatch,
+                                                           capsys: pytest.CaptureFixture[str]) -> None:
+    db = prepare(settings)
+    put_report(settings)
+    api = FakeApi()
+    api.on_create = "never"
+    next_with(api, settings, monkeypatch)
+    api.on_create = "ok"
+    api.batches["msgbatch_other"] = ["atlas_other"]  # a sending of the workspace that is not this report's
+    capsys.readouterr()
+    assert next_with(api, settings, monkeypatch, answer="n") == ["Lancer ? (o/N) "]
+    assert "jamais arrivé" in capsys.readouterr().out
+    assert one(db, "SELECT state FROM atlas_reports") == "refused" and spend_rows(db) == 1
+    next_with(api, settings, monkeypatch, answer="n")
+    assert spend_rows(db) == 1  # its cost counts once
+    assert rows(db, "SELECT id, status FROM llm_batches") == [{"id": "msgbatch_other", "status": "ended"}]
+
+
+def test_lost_report_waits_while_a_batch_that_may_hold_it_runs(settings: Settings,
+                                                               monkeypatch: pytest.MonkeyPatch) -> None:
+    db = prepare(settings)
+    put_report(settings)
+    api = FakeApi()
+    api.on_create = "never"
+    next_with(api, settings, monkeypatch)
+    api.on_create, api.running = "ok", {"msgbatch_other"}
+    api.batches["msgbatch_other"] = ["atlas_other"]
+    for _ in range(2):
+        assert next_with(api, settings, monkeypatch) == []
+    assert one(db, "SELECT state FROM atlas_reports") == "submitted"
+
+
+def test_sum_that_contradicts_an_older_figure_is_noted_once(settings: Settings) -> None:
+    db = prepare(settings)
+    import_(db, output(site(capacities=[cap(500)])))
+    number = str(one(db, "SELECT id FROM atlas_sites"))
+    import_(db, output(site(known_id=number, capacities=[cap(300, process="gaz"), cap(400, process="charbon")])))
+    [row] = capacities(db)
+    [note] = json.loads(row["issues_json"])
+    assert row["value"] == 500 and note["code"] == "contradiction"
+    assert note["detail"] == "value : 500 kt/y / 700 kt/y = 300 kt/y (gaz) + 400 kt/y (charbon)"
+
+
+@pytest.mark.parametrize("obstacle", ["file", "link"])
+def test_known_list_is_never_written_through_a_file_or_a_link(
+        settings: Settings, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path,
+        obstacle: str) -> None:
+    db = prepare(settings)
+    add_sites(db, {"name": "Usine"})
+    elsewhere = tmp_path / "ailleurs"
+    elsewhere.mkdir()
+    known = settings.atlas_dir / "consignes" / "connus"
+    if obstacle == "file":
+        known.write_text("x", encoding="utf-8")
+    else:
+        os.symlink(elsewhere, known)
+    run_next(settings, monkeypatch, ReplayBatchBackend())
+    out = capsys.readouterr().out
+    assert "consignes/connus : " in out and "Consignes en attente" in out and briefs(settings)
+    assert list(elsewhere.iterdir()) == []
+
+
+def test_local_names_of_a_known_site_are_read_and_written(settings: Settings,
+                                                          monkeypatch: pytest.MonkeyPatch) -> None:
+    db = prepare(settings)
+    number, _ = add_sites(db, {"name": "Example Chemical Ningbo", "local_names": ("示例化工", "示例宁波", "示例三")},
+                          {"name": "Unrelated", "operator": "Nobody"})
+    put_report(settings, report("Une extension chez 示例宁波"))
+    backend = ReplayBatchBackend()
+    run_next(settings, monkeypatch, backend)
+    assert listed(sent_text(backend)) == [number]
+    assert f"{number} | Example Chemical Ningbo (示例化工, 示例宁波) | " in sent_text(backend)
+    with db.connect() as conn:
+        assert "Example Chemical Ningbo (示例化工, 示例宁波)" in research.known_list(conn, "china")

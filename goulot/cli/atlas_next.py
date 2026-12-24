@@ -182,9 +182,9 @@ def _lost(db: Database) -> list[dict[str, Any]]:
     return [r for r in _report_rows(db) if r["state"] == "submitted" and r["llm_batch_id"] is None]
 
 
-def _find_lost_sendings(db: Database, backend: MapBackend) -> set[str]:
-    """A sending cut before its batch was known is looked for among the workspace's batches: found, it is collected
-    like any other; never arrived, its reports are asked again. Returns the batches that may hold them."""
+def _find_lost_sendings(db: Database, backend: MapBackend) -> set[str] | None:
+    """A sending cut before its batch was known is looked for among the workspace's batches. Returns the batches that
+    may hold its reports, to be collected like any other; None when the API did not answer."""
     lost = _lost(db)
     if not lost:
         return set()
@@ -193,7 +193,7 @@ def _find_lost_sendings(db: Database, backend: MapBackend) -> set[str]:
         recent = backend.recent(since - CLOCK_MARGIN)
     except API_ERRORS as exc:
         print(f"L'API n'a pas répondu ({type(exc).__name__}) : l'envoi interrompu sera recherché la prochaine fois.")
-        return set()
+        return None
     states = _batch_states(db)
     attached = {r["llm_batch_id"] for r in _report_rows(db)}
     found = set()
@@ -207,11 +207,29 @@ def _find_lost_sendings(db: Database, backend: MapBackend) -> set[str]:
         if status in ("", "submitted") or (status == "collected"
                                            and collected >= min(r["recorded_at"] for r in lost)):
             found.add(batch_id)
-    if not found and not any(status == "submitted" for status, _ in _batch_states(db).values()):
-        for row in lost:
-            _mark(db, row["sha256"], "refused", "envoi interrompu, jamais arrivé chez Anthropic")
-            print(f"  {_shown(row['file'])} : envoi interrompu, jamais arrivé chez Anthropic. Il sera redemandé.")
     return found
+
+
+def _set_aside(db: Database, batch_id: str) -> None:
+    """A batch read that holds none of the lost reports (its cost is counted): never looked at again."""
+    if any(r["llm_batch_id"] == batch_id for r in _report_rows(db)):
+        return
+    with db.transaction() as conn:
+        conn.execute("UPDATE llm_batches SET status = 'ended' WHERE id = ?", (batch_id,))
+
+
+def _settle_lost(db: Database, candidates: set[str]) -> None:
+    """Once the answers are read: a lost report that no unknown batch can still hold never arrived, and is asked
+    again."""
+    attached = {r["llm_batch_id"] for r in _report_rows(db)}
+    states = _batch_states(db)
+    unread = {b for b, (status, _) in states.items() if status == "submitted"}
+    unread |= {b for b in candidates if states.get(b, ("", ""))[0] == "collected"}
+    if unread - attached:
+        return
+    for row in _lost(db):
+        _mark(db, row["sha256"], "refused", "envoi interrompu, jamais arrivé chez Anthropic")
+        print(f"  {_shown(row['file'])} : envoi interrompu, jamais arrivé chez Anthropic. Il sera redemandé.")
 
 
 def _give_up(db: Database, batch_id: str) -> None:
@@ -227,7 +245,8 @@ def _give_up(db: Database, batch_id: str) -> None:
 def _collect(db: Database, budget: Budget, backend: MapBackend, atlas_dir: Path) -> None:
     """Answers of the ended batches, each on its own: one in error stops nothing. A batch already billed but not
     written is read again, never billed again."""
-    batches = _find_lost_sendings(db, backend)
+    candidates = _find_lost_sendings(db, backend)
+    batches = set(candidates or ())
     states = _batch_states(db)
     batches |= {r["llm_batch_id"] for r in _report_rows(db) if r["state"] == "submitted" and r["llm_batch_id"]}
     batches |= {batch_id for batch_id, (status, _) in states.items() if status == "submitted"}
@@ -260,6 +279,10 @@ def _collect(db: Database, budget: Budget, backend: MapBackend, atlas_dir: Path)
             if row["llm_batch_id"] == batch_id:
                 _mark(db, row["sha256"], "refused", "aucune réponse")
                 print(f"  {_shown(row['file'])} : aucune réponse de l'API. Le rapport reste à envoyer.")
+        if not answered:
+            _set_aside(db, batch_id)
+    if candidates is not None:
+        _settle_lost(db, candidates)
 
 
 def _summary(name: str, report: ImportReport) -> None:
@@ -337,7 +360,11 @@ def _import_structures(db: Database, atlas_dir: Path, names: dict[str, dict[str,
     for path, record in sorted(found, key=lambda f: (f[1]["collected_at"], f[1]["report"])):
         try:
             _import_one(db, atlas_dir, path, record, names, today, now)
-        except (ValueError, TypeError, KeyError, AttributeError, OverflowError, RecursionError, sqlite3.Error):
+        except sqlite3.Error as exc:  # the base, not the file: a paid answer is never to be deleted
+            print(f"  La carte n'a pas pu enregistrer « {_shown(record['report'])} » ({one_line(exc, 200)}). Rien "
+                  "n'est perdu : relancez `./bin/goulot atlas next`.")
+            return
+        except (ValueError, TypeError, KeyError, AttributeError, OverflowError, RecursionError):
             _unreadable(path)  # the transaction is undone: nothing of it entered
 
 
@@ -449,6 +476,22 @@ def _send(db: Database, budget: Budget, backend: MapBackend, ready: list[_Ready]
     print("Envoyé. La mise en forme prend en général quelques minutes : relancez la commande ensuite.")
 
 
+def _write_known_lists(db: Database, folder: Path, zones: set[str]) -> None:
+    """In a subfolder, never taken for a brief; nothing is written through a file or a link of that name."""
+    if folder.is_symlink() or (folder.exists() and not folder.is_dir()):
+        print("  consignes/connus : ce n'est pas un dossier (fichier ou lien). Les listes des sites connus ne sont "
+              "pas mises à jour : retirez-le, puis relancez.")
+        return
+    folder.mkdir(exist_ok=True)
+    for zone in sorted(zones):
+        with db.connect() as conn:
+            text = research.known_list(conn, zone)
+        try:
+            _write(folder / f"{zone}.md", text)
+        except OSError:
+            print(f"  consignes/connus/{zone}.md : écriture impossible, liste non mise à jour.")
+
+
 def _update_briefs(db: Database, atlas_dir: Path, products: list[AtlasProduct], today: date, wanted: int) -> None:
     """Removes the briefs whose report is in the map, then writes new ones up to `wanted` waiting."""
     folder = atlas_dir / "consignes"
@@ -503,14 +546,7 @@ def _update_briefs(db: Database, atlas_dir: Path, products: list[AtlasProduct], 
         zones_waiting.add(zones[0])
         briefs += 1
         written += 1
-    (folder / "connus").mkdir(exist_ok=True)  # a subfolder: never taken for a brief
-    for zone in sorted(zones_waiting):
-        with db.connect() as conn:
-            text = research.known_list(conn, zone)
-        try:
-            _write(folder / "connus" / f"{zone}.md", text)
-        except OSError:
-            print(f"  consignes/connus/{zone}.md : écriture impossible, liste non mise à jour.")
+    _write_known_lists(db, folder / "connus", zones_waiting)
     print(f"\nConsignes en attente : {briefs}, dont {count(written, 'nouvelle')} (dans {folder}).")
 
 
