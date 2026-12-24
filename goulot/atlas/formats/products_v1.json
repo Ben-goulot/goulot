@@ -30,7 +30,11 @@
           },
           "hs": {"type": "array", "items": {"type": "string", "pattern": "^[0-9]+$"}},
           "unit": {"type": "string"},
-          "registries": {"type": "object", "additionalProperties": {"type": "string"}},
+          "registries": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {"tri": {"type": "string"}, "cdr": {"type": "string"}}
+          },
           "series": {
             "type": "array",
             "items": {

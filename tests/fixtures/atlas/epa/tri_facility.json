@@ -1,0 +1,30 @@
+[
+ {
+  "tri_facility_id": "00000EXMPL00001",
+  "facility_name": "EXAMPLE CHEMICALS LLC      NORTH   PLANT",
+  "city_name": "PORT EXAMPLE",
+  "state_abbr": "TX",
+  "fac_closed_ind": "0",
+  "epa_registry_id": "110000000001",
+  "standardized_parent_company": "EXAMPLE HOLDING CORP",
+  "standardized_foreign_parent_company": "NA",
+  "pref_latitude": 29.25,
+  "pref_longitude": 95.21,
+  "pref_accuracy": 30,
+  "fac_latitude": 291500,
+  "fac_longitude": 951236,
+  "asgn_public_contact": "CANARY-asgn_public_contact",
+  "asgn_public_phone": "CANARY-asgn_public_phone",
+  "asgn_public_phone_ext": "CANARY-asgn_public_phone_ext",
+  "asgn_public_contact_email": "CANARY-asgn_public_contact_email",
+  "asgn_technical_contact": "CANARY-asgn_technical_contact",
+  "asgn_technical_phone": "CANARY-asgn_technical_phone",
+  "asgn_technical_phone_ext": "CANARY-asgn_technical_phone_ext",
+  "asgn_technical_contact_email": "CANARY-asgn_technical_contact_email",
+  "mail_name": "CANARY-mail_name",
+  "mail_street_address": "CANARY-mail_street_address",
+  "mail_city": "CANARY-mail_city",
+  "street_address": "CANARY-street_address",
+  "county_name": "CANARY-county_name"
+ }
+]

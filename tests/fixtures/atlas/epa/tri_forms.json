@@ -1,0 +1,26 @@
+[
+ {
+  "doc_ctrl_num": "1000000000001",
+  "tri_facility_id": "00000EXMPL00001",
+  "reporting_year": "2025",
+  "active_status": "1",
+  "form_type_ind": "R",
+  "produce": "1",
+  "imported": "0",
+  "used_processed": "0",
+  "sale_distribution": "1",
+  "byproduct": "0",
+  "manufacture_impurity": "0",
+  "certif_name": "CANARY-certif_name",
+  "certif_official_title": "CANARY-certif_official_title",
+  "certif_signature": "CANARY-certif_signature",
+  "public_contact_person": "CANARY-public_contact_person",
+  "public_contact_phone": "CANARY-public_contact_phone",
+  "public_phone_ext": "CANARY-public_phone_ext",
+  "public_contact_email": "CANARY-public_contact_email",
+  "technical_contact_person": "CANARY-technical_contact_person",
+  "technical_contact_phone": "CANARY-technical_contact_phone",
+  "technical_phone_ext": "CANARY-technical_phone_ext",
+  "technical_contact_email": "CANARY-technical_contact_email"
+ }
+]

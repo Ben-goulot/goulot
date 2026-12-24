@@ -12,6 +12,8 @@ from goulot.atlas import export as atlas_export
 from goulot.atlas import series as atlas_series
 from goulot.atlas import store
 from goulot.atlas.products import load_products
+from goulot.atlas.registries import us_epa
+from goulot.db.connection import Database
 from goulot.net.allowlist import load_allowlist
 from goulot.net.client import build_client
 from goulot.security.secrets import get_secret
@@ -81,13 +83,19 @@ def _dates(check: atlas_series.SeriesCheck) -> str:
     return f"du {check.first_date:%d/%m/%Y} au {check.last_date:%d/%m/%Y}"
 
 
-def _check_series(settings: Settings) -> None:
-    db = store.open_db(settings)
+def _product_names(db: Database) -> dict[str, dict[str, str]]:
+    """The names of the map's products; the command stops on an empty list."""
     with db.connect() as conn:
         names = {r["key"]: json.loads(r["names_json"]) for r in
                  conn.execute("SELECT key, names_json FROM atlas_products ORDER BY key")}
     if not names:
         sys.exit("La carte ne contient aucun produit. Lancez d'abord « ./bin/goulot atlas sync-products ».")
+    return names
+
+
+def _check_series(settings: Settings) -> None:
+    db = store.open_db(settings)
+    names = _product_names(db)
     client = build_client(load_allowlist(settings.config_dir))
     try:
         checks = atlas_series.check_series(db, client, get_secret, datetime.now(UTC),
@@ -106,7 +114,26 @@ def _check_series(settings: Settings) -> None:
             print(f"  rang {c.rank} · {c.source} · {c.series} · {c.status} · {_dates(c)}")
 
 
-ACTIONS = {"sync-products": _sync_products, "status": _status, "export": _export, "check-series": _check_series}
+def _registries(settings: Settings) -> None:
+    """One country so far (`--country us`, checked by the parser)."""
+    db = store.open_db(settings)
+    _product_names(db)
+    print("Lecture du registre américain des usines chimiques : comptez environ cinq minutes.", flush=True)
+    client = build_client(store.map_allowlist())
+    try:
+        report = us_epa.import_us(db, client, datetime.now(UTC), lambda line: print(line, flush=True))
+    finally:
+        client.close()
+    print(f"\nSites : {_count(report.created, 'créé')}, {_count(report.completed, 'complété')}, "
+          f"{_count(report.unchanged, 'inchangé')}, {_count(report.gone, 'plus déclaré')}.")
+    if report.errors:
+        print("Erreurs :")
+        for error in report.errors:
+            print(f"  {error}")
+
+
+ACTIONS = {"sync-products": _sync_products, "status": _status, "export": _export, "check-series": _check_series,
+           "registries": _registries}
 
 
 def cmd_atlas(settings: Settings, args: argparse.Namespace) -> None:

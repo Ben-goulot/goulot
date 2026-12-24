@@ -114,11 +114,14 @@ def _objects(node: Any) -> list[dict[str, Any]]:
 def test_export_keys_are_whitelisted(tmp_path: Path) -> None:
     schema = json.loads(atlas_export.FORMAT_FILE.read_text(encoding="utf-8"))
     Draft202012Validator.check_schema(schema)
+    items = schema["properties"]
+    closed_maps = [items["products"]["items"]["properties"]["registries"],
+                   items["sites"]["items"]["properties"]["registry_ids"]]  # listed keys, none of them required
     for node in _objects(schema):
         if "properties" in node:  # a record: every key is listed and required, no other one passes
             assert node["additionalProperties"] is False
-            assert set(node["required"]) == set(node["properties"])
-        else:  # an open map (registry numbers, form factors): bounded value type
+            assert node in closed_maps or set(node["required"]) == set(node["properties"])
+        else:  # an open map (names, form factors): bounded value type
             assert isinstance(node["additionalProperties"], dict)
     data = exported(filled(tmp_path), tmp_path / "out")
     Draft202012Validator(schema).validate(data)

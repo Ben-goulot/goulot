@@ -9,7 +9,7 @@ products:
     target_pct: 70
     unit: t/y
     main_zone: china
-    registries: {example: "0000001"}
+    registries: {tri: "0000001"}
     series:
       - {rank: 1, source: czce, series: EXAMPLE-EXCHANGE, rhythm: daily, internal: true}
       - {rank: 3, source: comtrade, series: "999901", rhythm: monthly}

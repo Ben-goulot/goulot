@@ -92,7 +92,7 @@ def pick(site: Site, rows: list[dict[str, object]]) -> Identity:
         fips = str(row.get("state_county_fips_code") or "").strip()
         place = (county, state, fips if re.fullmatch(r"\d{5}", fips) else "")
         places[place] = places.get(place, 0) + 1
-        lat, lon = _degrees(row.get("fac_latitude")), _degrees(row.get("fac_longitude"))
+        lat, lon = degrees(row.get("fac_latitude")), degrees(row.get("fac_longitude"))
         if lat is not None and lon is not None and place not in points:
             points[place] = (lat, -abs(lon))  # the EPA writes western longitudes without their sign
     if not places:
@@ -102,7 +102,7 @@ def pick(site: Site, rows: list[dict[str, object]]) -> Identity:
     return Identity(tuple(n for n in names if n)[:MAX_NAMES], county, state, fips, lat, lon)
 
 
-def _degrees(value: object) -> float | None:
+def degrees(value: object) -> float | None:
     """« 291521 » (degrees, minutes, seconds) → 29.2558."""
     try:
         v = int(str(value))

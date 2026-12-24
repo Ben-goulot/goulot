@@ -72,7 +72,11 @@
           },
           "main_zone": {"type": "string"},
           "share_basis": {"type": "string"},
-          "registries": {"type": "object", "additionalProperties": {"type": "string"}},
+          "registries": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {"tri": {"type": "string"}, "cdr": {"type": "string"}}
+          },
           "series": {
             "type": "array",
             "items": {
@@ -134,7 +138,14 @@
           "status": {"type": "string"},
           "start_year": {"type": ["integer", "null"]},
           "end_year": {"type": ["integer", "null"]},
-          "registry_ids": {"type": "object", "additionalProperties": {"type": "string"}},
+          "registry_ids": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "tri": {"type": "string"}, "frs": {"type": "string"}, "cdr": {"type": "string"},
+              "npri": {"type": "string"}, "npi": {"type": "string"}, "eu": {"type": "string"}, "gem": {"type": "string"}
+            }
+          },
           "confidence": {"type": "string"},
           "sources": {
             "type": "array",

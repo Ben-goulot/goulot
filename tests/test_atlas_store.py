@@ -13,6 +13,7 @@ import pytest
 import yaml
 
 from goulot.atlas import store
+from goulot.atlas.registries import us_epa
 from goulot.cli import atlas as atlas_cli
 from goulot.cli import main as cli
 from goulot.db.backup import list_backups
@@ -29,6 +30,7 @@ from tests.atlas_helpers import (
     atlas_db,
     fixture_products,
 )
+from tests.test_atlas_us_registries import Epa, form
 
 LABELS = {"de": "Methanol", "ja": "メタノール", "ko": "메탄올", "zh": "甲醇-wikidata", "en": "not the file's name"}
 
@@ -307,12 +309,24 @@ def test_only_sync_products_creates_the_map_base(commands: Settings) -> None:
     assert not (commands.atlas_dir / "export").exists()
 
 
-def test_map_commands_never_open_the_app_base(commands: Settings) -> None:
+def test_map_commands_never_open_the_app_base(commands: Settings, monkeypatch: pytest.MonkeyPatch) -> None:
+    epa = Epa({("0000001", year): [form()] for year in range(2024, 2100)})  # the command reads today's date
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        if request.url.host == "data.epa.gov":
+            return epa(request)
+        return httpx2.Response(200, json={"results": {"bindings": []}})
+
+    monkeypatch.setattr(us_epa, "PAUSE_S", 0.0)
+    monkeypatch.setattr(atlas_cli, "build_client",
+                        lambda allowlist: build_client(Allowlist(set()), transport=httpx2.MockTransport(handler)))
+
     def run_all() -> None:
-        for command in ("sync-products", "status", "export", "check-series"):
-            cli.main(["atlas", command])
+        for command in ("sync-products", "status", "export", "check-series", "registries --country us"):
+            cli.main(["atlas", *command.split()])
 
     run_all()
+    assert epa.paths("tri_facility_id")  # the registry's import went all the way
     assert not commands.db_path.exists()
     commands.db_path.write_bytes(b"not a database: opening it would fail")
     run_all()

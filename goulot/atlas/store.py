@@ -21,7 +21,7 @@ from goulot.atlas.products import AtlasProduct
 from goulot.chain.identify import wikidata_labels
 from goulot.db.backup import backup
 from goulot.db.connection import Database, utcnow
-from goulot.net.allowlist import normalize_host
+from goulot.net.allowlist import Allowlist, normalize_host
 from goulot.pipeline.corroborate import config as reliability_config
 from goulot.pipeline.corroborate import domain_reliability
 from goulot.security.fs import ensure_private_dir
@@ -121,6 +121,11 @@ def open_db(settings: Settings, *, create: bool = False) -> Database:
 def atlas_config() -> dict[str, Any]:
     data: dict[str, Any] = yaml.safe_load((CONFIG_DIR / "atlas.yaml").read_text(encoding="utf-8"))
     return data
+
+
+def map_allowlist() -> Allowlist:
+    """The sites of config/atlas.yaml, for the map's commands only: the watch never gets them."""
+    return Allowlist(host for source in atlas_config()["sources"] for host in source["hosts"])
 
 
 def source_reliability(url: str) -> float:

@@ -49,6 +49,11 @@ excluded_domains:  # jamais une source : payantes, ou licence sans usage commerc
   - comtradeplus.un.org
   - wits.worldbank.org
 
+# Sites consultés par les commandes de la carte, et par elles seules : la veille n'y gagne aucun domaine.
+sources:
+  - {id: epa_tri, publisher: "US EPA, Toxics Release Inventory", hosts: [data.epa.gov],
+     licence: "domaine public (États-Unis)"}
+
 batch_max_sites: 30
 wave_size: 12
 zone_min_share_pct: 5
