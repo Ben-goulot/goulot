@@ -46,7 +46,8 @@ def _silent_line(s: SourceHealth, now: datetime) -> str:
 
 def compose(conn: sqlite3.Connection, now: datetime, spend: Mapping[str, tuple[float, float]]) -> Alert | None:
     """The point due now, about the week that ended on the previous Sunday; None on Sunday and on Monday before
-    08:00. `spend`: {"watch": (spent, cap), "reconstruction": (spent, cap)} of the current month."""
+    08:00. `spend`: {"watch": (spent, cap), "reconstruction": (spent, cap)} of the current month, and "atlas" on a
+    Mac that has a world map."""
     local = now.astimezone()
     if local.weekday() == SUNDAY or (local.weekday() == SEND_DAY and local.hour < SEND_HOUR):
         return None
@@ -76,8 +77,12 @@ def compose(conn: sqlite3.Connection, now: datetime, spend: Mapping[str, tuple[f
               + [f"{s.name} (clé à enregistrer)" for s in sources if s.state == "missing_key"])
     lines.append(f"À réparer : {' ; '.join(repair) if repair else 'rien'}.")
     (watch_spent, watch_cap), (rebuild_spent, rebuild_cap) = spend["watch"], spend["reconstruction"]
-    lines.append(f"Dépense IA du mois : veille {usd(watch_spent)} sur {usd(watch_cap)} ; "
-                 f"reconstructions {usd(rebuild_spent)} sur {usd(rebuild_cap)}.")
+    spending = (f"Dépense IA du mois : veille {usd(watch_spent)} sur {usd(watch_cap)} ; "
+                f"reconstructions {usd(rebuild_spent)} sur {usd(rebuild_cap)}")
+    if "atlas" in spend:
+        map_spent, map_cap = spend["atlas"]
+        spending += f" ; carte mondiale {usd(map_spent)} sur {usd(map_cap)}"
+    lines.append(spending + ".")
     lines.append("Détail dans Réglages, « Santé de la veille ».")
     year, week, _ = monday.isocalendar()
     return Alert(WEEKLY_KIND, f"health-{year}-W{week:02d}", "\n".join(lines))

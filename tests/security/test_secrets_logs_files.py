@@ -12,6 +12,8 @@ from fastapi.testclient import TestClient
 
 from goulot.api.context import AppContext
 from goulot.db.backup import backup
+from goulot.llm.client import build_atlas_client
+from goulot.net.allowlist import Allowlist
 from goulot.security.logs import setup_logging
 from goulot.security.redact import redact, register_secret
 from goulot.security.secrets import set_secret
@@ -24,6 +26,7 @@ FAKE_SECRETS = {
     "smtp_password": "Mot2PasseSmtpTresSecret!",
     "eia": "eiaFAKEkeyFORtests0123456789",
     "github_token": "github_pat_FAKE0123456789abcdefghijklmnop",
+    "anthropic_atlas": "sk-ant-api03-FAKEFAKEFAKEFAKEFAKEFAKE-CARTE-5678",
 }
 
 # Direct dependencies approved in CLAUDE.md (« Stack »), plus the ones the user validated in docs/DECISIONS.md.
@@ -91,6 +94,19 @@ def test_log_redaction(tmp_path: Path) -> None:
     assert stat.S_IMODE(log_file.stat().st_mode) == 0o600
     assert stat.S_IMODE(log_file.parent.stat().st_mode) == 0o700
     assert redact("rien de secret ici") == "rien de secret ici"
+
+
+def test_atlas_key_never_logged(tmp_path: Path, fake_keyring: MemoryKeyring) -> None:
+    """The map's own key, read from the keychain to build its client, is hidden like the others."""
+    canary = "canari-cle-de-la-carte-7f3a9d"  # no known pattern: only its reading from the keychain hides it
+    fake_keyring.set_password("goulot", "anthropic_atlas", canary)
+    log_file = setup_logging(tmp_path / "logs")
+    build_atlas_client(Allowlist(set()))
+    logging.getLogger("goulot.test").info("clé de la carte %s", canary)
+    for handler in logging.getLogger().handlers:
+        handler.flush()
+    text = log_file.read_text(encoding="utf-8")
+    assert "clé de la carte" in text and canary not in text
 
 
 def test_file_permissions(client: TestClient, ctx: AppContext, opened: tuple[str, str]) -> None:

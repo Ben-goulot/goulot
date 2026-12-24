@@ -158,11 +158,13 @@ def _show_and_confirm_recovery(recovery_key: str) -> bool:
 
 
 def _setup_secrets(settings: Settings) -> None:
-    from goulot.security.secrets import SECRETS, has_secret, masked, set_secret
+    from goulot.security.secrets import MAP_KEY_NAME, SECRETS, has_secret, masked, set_secret
 
     print("\n— Secrets (enregistrés dans le trousseau macOS, jamais ailleurs) —")
     for spec in SECRETS:
         if spec.name in ALERT_SECRETS:  # asked in the alert channel section, only when relevant
+            continue
+        if spec.name == MAP_KEY_NAME:  # `goulot atlas set-key`, on the Mac that builds the map only
             continue
         state = "déjà configuré" if has_secret(spec.name) else "absent"
         value = _ask_secret(f"{spec.label} [{state}]")
@@ -209,7 +211,7 @@ def _test_price_key(settings: Settings, name: str, key: str) -> None:
         client.close()
 
 
-def _test_anthropic(settings: Settings, key: str) -> None:
+def _test_anthropic(settings: Settings, key: str, workspace: str = "goulot") -> None:
     import anthropic
 
     from goulot.llm.client import build_anthropic_client
@@ -220,7 +222,7 @@ def _test_anthropic(settings: Settings, key: str) -> None:
         client.models.retrieve("claude-sonnet-5-5")  # free call
         print("  Test : clé acceptée par l'API Anthropic.")
     except anthropic.AuthenticationError:
-        print("  Test : clé refusée. Vérifiez-la dans la console Anthropic (espace « goulot »).")
+        print(f"  Test : clé refusée. Vérifiez-la dans la console Anthropic (espace « {workspace} »).")
     except anthropic.APIError as exc:
         print(f"  Test impossible pour l'instant ({type(exc).__name__}) ; la clé est enregistrée.")
 
@@ -429,6 +431,7 @@ def build_parser() -> argparse.ArgumentParser:
     atlas = sub.add_parser("atlas", help="carte mondiale de la production (base et dossier à part)")
     asub = atlas.add_subparsers(dest="atlas_action", required=True)
     asub.add_parser("status", help="produits, sites et sources de la carte")
+    asub.add_parser("set-key", help="range la clé IA de la carte dans le trousseau (dans votre Terminal)")
     asub.add_parser("sync-products", help="lit la liste des produits et complète leurs noms par Wikidata")
     asub.add_parser("export", help="écrit la carte contrôlée dans le dossier privé")
     asub.add_parser("check-series", help="vérifie quelles séries de prix de la liste répondent (dans votre Terminal)")

@@ -15,6 +15,8 @@ import keyring.errors
 from goulot.security.redact import register_secret
 
 SERVICE = "goulot"
+# The world map's key, on a workspace of its own: asked by `goulot atlas set-key`, never by `goulot setup`.
+MAP_KEY_NAME = "anthropic_atlas"
 
 
 @dataclass(frozen=True)
@@ -26,6 +28,7 @@ class SecretSpec:
 
 SECRETS: tuple[SecretSpec, ...] = (
     SecretSpec("anthropic", "Clé API Anthropic (espace de travail « goulot »)", False),
+    SecretSpec(MAP_KEY_NAME, "Clé API Anthropic (espace de travail « goulot-carte », carte)", True),
     SecretSpec("telegram_bot", "Jeton du bot Telegram", True),
     SecretSpec("smtp_password", "Mot de passe SMTP", True),
     SecretSpec("nasa_firms", "Clé NASA FIRMS", True),
@@ -78,8 +81,12 @@ def has_secret(name: str) -> bool:
 
 
 def secrets_status() -> dict[str, str]:
-    """Public view of the secrets: « configuré » or « absent », never a value."""
-    return {s.name: ("configuré" if has_secret(s.name) else "absent") for s in SECRETS}
+    """Public view of the secrets: « configuré » or « absent », never a value. The map's key is listed only once
+    stored: a Mac without a map has nothing to say about it."""
+    status = {s.name: ("configuré" if has_secret(s.name) else "absent") for s in SECRETS}
+    if status[MAP_KEY_NAME] == "absent":
+        del status[MAP_KEY_NAME]
+    return status
 
 
 def masked(value: str) -> str:

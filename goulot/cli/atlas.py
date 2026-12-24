@@ -14,11 +14,12 @@ from goulot.atlas import store
 from goulot.atlas.products import load_products
 from goulot.atlas.registries import gazetteer, us_epa
 from goulot.atlas.text import count
+from goulot.cli import main as cli_main
 from goulot.db.connection import Database
 from goulot.net.allowlist import load_allowlist
 from goulot.net.client import build_client
 from goulot.net.transport import AllowlistTransport
-from goulot.security.secrets import get_secret
+from goulot.security.secrets import MAP_KEY_NAME, SECRETS, get_secret, has_secret, masked, set_secret
 from goulot.settings import Settings
 
 # (state, label for one site, label for several)
@@ -174,7 +175,21 @@ def _registries(settings: Settings, country: str) -> None:
         print("Le portail européen est en panne : à réessayer plus tard.")
 
 
-ACTIONS = {"sync-products": _sync_products, "status": _status, "export": _export, "check-series": _check_series}
+def _set_key(settings: Settings) -> None:
+    """The map's AI key, typed masked like in `goulot setup`, which does not ask for it."""
+    spec = next(s for s in SECRETS if s.name == MAP_KEY_NAME)
+    state = "déjà configuré" if has_secret(spec.name) else "absent"
+    value = cli_main._ask_secret(f"{spec.label} [{state}]")
+    if not value:
+        print("Rien à enregistrer.")
+        return
+    set_secret(spec.name, value)
+    print(f"  Enregistré ({masked(value)}).")
+    cli_main._test_anthropic(settings, value, "goulot-carte")
+
+
+ACTIONS = {"sync-products": _sync_products, "status": _status, "export": _export, "check-series": _check_series,
+           "set-key": _set_key}
 
 
 def cmd_atlas(settings: Settings, args: argparse.Namespace) -> None:

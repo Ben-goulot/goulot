@@ -2,6 +2,7 @@
 
 Budgets: `watch` (6.50 $ a month since 6 November 2026, modes in phase 3), `reconstruction` (8.50 $ a month,
 quote and confirmation before each run) and `dev` (the phase 2 test budget, outside the app's caps, all-time total).
+The world map has its own, `atlas` (10 $ a month), whose calls are recorded in the map's own base.
 Circuit breaker: more than 20 calls in 10 minutes, or 3 errors in a row, pause every AI call for one hour.
 """
 
@@ -16,7 +17,7 @@ from goulot.llm.pricing import Usage, monthly_budget
 from goulot.security.audit import audit
 from goulot.security.clock import Clock
 
-BUDGETS = ("watch", "reconstruction", "dev")
+BUDGETS = ("watch", "reconstruction", "dev", "atlas")
 DEV_TEST_BUDGET_USD = 12.0  # validated by the user on 2026-10-16 (expected spend: about 8 $)
 BREAKER_MAX_CALLS = 20
 BREAKER_WINDOW = timedelta(minutes=10)
