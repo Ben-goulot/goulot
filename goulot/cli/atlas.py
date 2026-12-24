@@ -172,8 +172,10 @@ def _us_registry(settings: Settings) -> None:
 def _say_checks(report: checks.CheckReport, names: dict[str, str]) -> None:
     failed = len({f.site_id for f in report.failed if f.code in checks.SITE_CODES})
     over = len(report.over_total)
+    aside = sum(f.code == "unit_unknown" for f in report.failed)
+    capacities = f", {_several(aside, 'capacité écartée', 'capacités écartées')}" if aside else ""
     listed = f" ({', '.join(names.get(key, key) for key in report.over_total)})" if over else ""
-    print(f"\nContrôles : {_several(report.ok, 'site validé', 'sites validés')}, {failed} en échec, "
+    print(f"\nContrôles : {_several(report.ok, 'site validé', 'sites validés')}, {failed} en échec{capacities}, "
           f"{_several(len(report.duplicates), 'doublon probable', 'doublons probables')}, "
           f"{_several(over, 'produit', 'produits')} au-dessus du total mondial{listed}.")
     if report.contradictions or report.unknown_status:

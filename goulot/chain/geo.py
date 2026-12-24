@@ -76,7 +76,7 @@ def check_coordinates(chain: dict[str, Any], borders: list[dict[str, Any]] | Non
             continue
         found = country_at(n["lat"], n["lon"], borders)
         if found is not None and found != n["country_iso2"] and not near_country(n["lat"], n["lon"], n["country_iso2"],
-                                                                           borders):
+                                                                                  borders):
             n["lat"] = n["lon"] = None
             n["confidence"] = "low"
             n.setdefault("anomalies", []).append(

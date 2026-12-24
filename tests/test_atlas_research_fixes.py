@@ -731,3 +731,25 @@ def test_local_names_of_a_known_site_are_read_and_written(settings: Settings,
     assert f"{number} | Example Chemical Ningbo (示例化工, 示例宁波) | " in sent_text(backend)
     with db.connect() as conn:
         assert "Example Chemical Ningbo (示例化工, 示例宁波)" in research.known_list(conn, "china")
+
+
+@pytest.mark.parametrize(("total", "said"), [
+    (cap(700), "700 kt/y ; lignes : "), (cap(0.6, "Mt/y"), "0.6 Mt/y = "),
+])
+def test_equals_sign_only_for_the_computed_sum(settings: Settings, total: dict[str, Any], said: str) -> None:
+    db = prepare(settings)
+    import_(db, output(site(capacities=[cap(500)])))
+    number = str(one(db, "SELECT id FROM atlas_sites"))
+    lines = [cap(300, process="gaz"), total, cap(300, process="charbon")]
+    import_(db, output(site(known_id=number, capacities=lines)))
+    [note] = json.loads(capacities(db)[0]["issues_json"])
+    assert note["detail"] == f"value : 500 kt/y / {said}300 kt/y (gaz) + 300 kt/y (charbon)"
+
+
+@pytest.mark.parametrize(("local", "text", "found"), [
+    ("PAN", "A company expansion", False), ("PAN", "The Pan works grow", True),
+    ("Werk Süd", "Le werk sud grandit", True), ("示例", "扩建示例工厂", True),
+])
+def test_latin_local_name_is_looked_for_as_whole_words(local: str, text: str, found: bool) -> None:
+    known = research.KnownSite(1, "Alpha", "", "", (local,))
+    assert bool(research.mentioned_sites(text, [known])) is found

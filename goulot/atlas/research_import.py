@@ -111,10 +111,11 @@ def _find_site(conn: Connection, number: int, identity: Any) -> int | None:
 # --- the import -------------------------------------------------------------------------------------------
 @dataclass(frozen=True)
 class _Lines:
-    """The lines of a plant behind one total: as written, with their sources."""
+    """The lines of a plant behind one total: as written, with their sources and their sum."""
 
     detail: str
     source_ids: list[int]
+    total: dict[str, Any]
 
 
 class _Import:
@@ -297,7 +298,7 @@ class _Import:
             batch_id = lines[0][1]
             detail = " + ".join(f"{_written(c['value'], c['low'], c['high'], self._unit(c))} "
                                 f"({one_line(c['process'], TEXT_CHARS)})" for c, _ in lines)
-            added = _Lines(detail, list(dict.fromkeys(i for c, _ in lines for i in self.source_ids(c))))
+            added = _Lines(detail, list(dict.fromkeys(i for c, _ in lines for i in self.source_ids(c))), total)
             totals = [(c, b) for c, b in group if not one_line(c["process"], TEXT_CHARS)]
             if totals:  # the report's own total: the lines are noted on the first one only
                 for i, (cap, b) in enumerate(totals):
@@ -341,7 +342,11 @@ class _Import:
             if given:
                 kept = _written(given[0]["value"], given[0]["value_low"], given[0]["value_high"], given[0]["unit"])
                 read = _written(cap["value"], cap["low"], cap["high"], unit)
-                detail = f"value : {kept} / {read}" + (f" = {lines.detail}" if lines else "")
+                detail = f"value : {kept} / {read}"
+                if lines:  # « = » only for their sum: a report may give another total beside its lines
+                    summed = _same_figure(lines.total, self._unit(lines.total), [cap["value"], cap["low"], cap["high"]],
+                                          unit)
+                    detail += f" = {lines.detail}" if summed else f" ; lignes : {lines.detail}"
                 self.note("atlas_capacities", given[0]["id"], "contradiction", detail, batch_id,
                           source_id=self.source_ids(cap)[0])
                 return
@@ -508,6 +513,19 @@ def _same_amounts(row: Row, said: list[float | None], unit: str) -> bool:
         else:
             converted = _converted(value, unit, row["unit"])
             if converted is None or not math.isclose(kept, converted, rel_tol=1e-6):
+                return False
+    return True
+
+
+def _same_figure(total: dict[str, Any], unit: str, said: list[float | None], said_unit: str) -> bool:
+    """The sum of the lines (`total`, in `unit`) and a figure read are the same."""
+    for summed, value in zip((total["value"], total["low"], total["high"]), said, strict=True):
+        if summed is None or value is None:
+            if summed is not value:
+                return False
+        else:
+            converted = _converted(value, said_unit, unit)
+            if converted is None or not math.isclose(summed, converted, rel_tol=1e-6):
                 return False
     return True
 

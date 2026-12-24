@@ -106,6 +106,20 @@ def test_lookalike_domain_does_not_get_own_fact_reliability() -> None:
     assert checks.site_reliability(["https://www.chemical.com/a"], "Example Chemical", None) == 0.3
 
 
+@pytest.mark.parametrize(("operator", "host"), [
+    ("China National Petroleum", "china.org.cn"), ("China National Petroleum", "petroleum.com"),
+    ("Lantern Petroleum", "petroleum.com"), ("American Fertilizer", "american.com"),
+    ("United Global Industries", "united.com"), ("Pacific Refining Resources", "pacific.com"),
+    ("Saudi Mining Energy", "saudi.com"), ("Turkey Petrochemicals", "turkey.com"), ("Europe Fertilizers", "europe.com"),
+])
+def test_countries_and_trade_words_are_nobodys_domain(operator: str, host: str) -> None:
+    assert checks.site_reliability([f"https://{host}/a"], operator, operator) == 0.3
+
+
+def test_the_word_that_tells_a_company_apart_is_still_its_domain() -> None:
+    assert checks.site_reliability(["https://lantern.com/a"], "Lantern Petroleum", None) == 0.7
+
+
 @pytest.mark.parametrize(("host", "label"), [
     ("www.basf.com", "basf"), ("sabic.com.sa", "sabic"), ("www.mcc.co.jp", "mcc"), ("a.b.example.de", "example"),
     ("localhost", ""), ("com.sa", ""),
@@ -192,6 +206,20 @@ def test_no_position_no_position_check() -> None:
     assert checks.check_site(placed, [OFFICIAL], None) == [] and codes(placed) == ["wrong_country"]
 
 
+@pytest.mark.parametrize(("lat", "lon", "iso2"), [
+    (14.65, -61.0, "MQ"), (4.9, -52.3, "GF"), (78.2, 15.6, "SJ"), (-10.49, 105.63, "CX"), (12.2, -68.27, "BQ"),
+    (-9.35, -171.19, "TK"),
+])
+def test_overseas_territory_is_held_by_its_countrys_outline(lat: float, lon: float, iso2: str) -> None:
+    assert at(lat, lon, iso2) == []
+    assert at(40.4, -3.7, iso2) == ["wrong_country"]  # in Spain
+
+
+@pytest.mark.parametrize(("lat", "lon", "iso2"), [(36.14, -5.35, "GI"), (-12.17, 96.83, "CC")])
+def test_country_without_any_outline_has_no_position_check(lat: float, lon: float, iso2: str) -> None:
+    assert at(lat, lon, iso2) == []
+
+
 # --- duplicates ---------------------------------------------------------------------------------------------
 def test_joint_venture_and_parent_names_within_5km_flagged() -> None:
     found = pair(a={"operator": "Sinopec-SK (Wuhan) Petrochemical", "country_iso2": "CN"},
@@ -234,6 +262,15 @@ def test_without_coordinates_operator_and_product_suffice() -> None:
     assert pair(a=nowhere, b=SAME["b"]) == [(1, 2, "operator")]
     assert pair(a=nowhere, b=nowhere) == [(1, 2, "operator")]
     assert pair(a=nowhere, b={**SAME["b"], "products": frozenset({"ammonia"})}) == []
+
+
+def test_without_coordinates_the_same_local_name_and_product_suffice() -> None:
+    named = {"local_names": ("示例化工有限公司",), "country_iso2": "CN"}
+    nowhere = {**named, "lat": None, "lon": None, "operator": "Lantern"}
+    other = {**named, "operator": "Another Spelling"}
+    assert pair(a=nowhere, b=other) == [(1, 2, "local_name")]
+    assert pair(a=nowhere, b={**nowhere, "operator": None}) == [(1, 2, "local_name")]
+    assert pair(a=nowhere, b={**other, "products": frozenset({"ammonia"})}) == []
 
 
 def test_duplicates_are_flagged_never_merged(tmp_path: Path) -> None:
@@ -441,6 +478,22 @@ def test_atlas_check_says_the_summary_and_the_failures(settings: Settings,
     assert "1 site à l'état non précisé" in out
     shown = [line for line in out.splitlines() if "aucune source fiable" in line]
     assert len(shown) == 20 and "et 3 autres" in out
+
+
+def test_capacities_set_aside_are_counted_and_named_in_french(settings: Settings,
+                                                              capsys: pytest.CaptureFixture[str]) -> None:
+    db = prepare(settings)
+    number = add(db)
+    add_cap(db, number, 100)
+    checked_cli(settings)
+    assert "capacité" not in capsys.readouterr().out.split("Contrôles : ")[1]
+    add_cap(db, number, 100, "b/d")
+    checked_cli(settings)
+    out = capsys.readouterr().out
+    assert "1 site validé, 0 en échec, 1 capacité écartée, " in out and "méthanol : unité b/d" in out
+    add_cap(db, number, 200, "b/d")
+    checked_cli(settings)
+    assert "2 capacités écartées" in capsys.readouterr().out
 
 
 def test_next_and_registries_end_with_the_checks(settings: Settings, monkeypatch: pytest.MonkeyPatch,

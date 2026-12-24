@@ -9,13 +9,14 @@ import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
+from functools import lru_cache
 from itertools import combinations
 from sqlite3 import Connection, Row
 from typing import Any
 from urllib.parse import urlsplit
 
 from goulot.atlas import store
-from goulot.atlas.names import _singular, distinctive, same_company
+from goulot.atlas.names import COUNTRY_NAMES_FILE, _singular, distinctive, same_company
 from goulot.atlas.units import in_product_form, to_canonical
 from goulot.chain.geo import country_at, near_country
 from goulot.chain.leadtimes import great_circle_km
@@ -27,6 +28,18 @@ OWN_DOMAIN_RELIABILITY = 0.7  # the company speaking of its own plant
 STRONG, FAIR = 0.9, 0.7  # reliability of one source
 CONFIDENCES = ("low", "medium", "high")
 OWN_WORD_CHARS = 4
+# Words that tell no company apart from the whole world, beside the countries' own names: continents and the
+# adjectives companies use, and the words of the trade.
+NOBODYS_WORDS = """
+    africa african america american asia asian europe european oceania antarctica pacific atlantic
+    turkey holland england britain
+    arab arabian australian austrian belgian brazilian british canadian chinese danish dutch egyptian emirati
+    finnish french german indian indonesian iranian iraqi italian japanese korean kuwaiti malaysian mexican
+    nigerian norwegian pakistani polish qatari russian saudi spanish swedish swiss thai turkish vietnamese
+    petroleum petrochemical petrochemicals chemical chemicals chemistry energy fertilizer fertilizers fertiliser
+    fertilisers refining refinery mining minerals metals materials resources industries industry industrial
+    national international global united power steel cement
+""".split()  # noqa: SIM905 # easier to read as text
 _SECOND_LEVEL = frozenset({"com", "co", "net", "org", "gov", "ac", "or", "ne", "edu", "go"})
 
 OFFSHORE_KINDS = frozenset({"field", "platform", "fsru", "lng_terminal", "export_terminal", "liquefaction"})
@@ -35,6 +48,10 @@ ISLAND_MAX_KM = 50  # the embedded borders lack the small islands
 DUPLICATE_KM = 5
 CITY_DUPLICATE_KM = 30  # one of the two is not placed exactly
 OVER_TOTAL = 1.10
+# Territories the embedded borders draw inside another country's outline. A country with no outline at all (Gibraltar,
+# Cocos Islands…) has no check of the position.
+OUTLINE_OF = {"GF": "FR", "GP": "FR", "MQ": "FR", "RE": "FR", "YT": "FR", "SJ": "NO", "CX": "AU", "BQ": "NL",
+              "TK": "NZ"}
 
 # The codes a run replaces; the other notes of `issues_json` are left as they are.
 SITE_CODES = ("no_reliable_source", "wrong_country", "far_offshore")
@@ -97,11 +114,19 @@ def registrable_label(host: str) -> str:
     return labels[-suffix - 1] if len(labels) > suffix else ""
 
 
+@lru_cache(maxsize=1)
+def _nobodys_words() -> frozenset[str]:
+    """In the singular: `NOBODYS_WORDS` and every word of a country's name, in all the languages of the app."""
+    names: dict[str, dict[str, str]] = json.loads(COUNTRY_NAMES_FILE.read_text(encoding="utf-8"))
+    countries = (w for language in names.values() for name in language.values() for w in company_words(name))
+    return frozenset(_singular(w) for w in (*NOBODYS_WORDS, *countries))
+
+
 def _own_words(operator: str | None, group: str | None) -> set[str]:
     """The words of the company's names that tell it apart, as they are written."""
     found = set()
     for name in (operator or "", group or ""):
-        telling = distinctive(name)
+        telling = distinctive(name) - _nobodys_words()
         found |= {w for w in company_words(name) if len(w) >= OWN_WORD_CHARS and _singular(w) in telling}
     return found
 
@@ -159,15 +184,16 @@ def coast_km(lat: float, lon: float, iso2: str, borders: list[dict[str, Any]]) -
 
 def _position_issue(site: SiteView, lat: float, lon: float, borders: list[dict[str, Any]]) -> Issue | None:
     iso2 = site.country_iso2
-    own = [country for country in borders if country["iso2"] == iso2]
+    holder = OUTLINE_OF.get(iso2, iso2)
+    own = [country for country in borders if country["iso2"] == holder]
     if not own:
-        return Issue("wrong_country", f"pays {iso2} absent de la carte des frontières")
-    if country_at(lat, lon, own) or near_country(lat, lon, iso2, own):
+        return None
+    if country_at(lat, lon, own) or near_country(lat, lon, holder, own):
         return None
     if found := country_at(lat, lon, borders):
         return Issue("wrong_country", f"point situé en {found}, pas en {iso2}")
     limit = OFFSHORE_MAX_KM if site.kind in OFFSHORE_KINDS else ISLAND_MAX_KM
-    km = coast_km(lat, lon, iso2, own)
+    km = coast_km(lat, lon, holder, own)
     if km <= limit:
         return None
     return Issue("far_offshore", f"point en mer à {km:.0f} km des côtes ({iso2}), {limit} km au plus")
@@ -204,8 +230,11 @@ def _duplicate_reason(a: SiteView, b: SiteView) -> str | None:
     country = a.country_iso2
     km = _distance_km(a, b)
     if km is None:
-        same = a.products & b.products and same_company(a.operator, b.operator, country)
-        return "operator" if same else None
+        if not a.products & b.products:
+            return None
+        if _local(a) & _local(b):
+            return "local_name"
+        return "operator" if same_company(a.operator, b.operator, country) else None
     if km >= (DUPLICATE_KM if a.precision == b.precision == "exact" else CITY_DUPLICATE_KM):
         return None
     if _local(a) & _local(b):
@@ -235,18 +264,23 @@ def _candidates(sites: list[SiteView]) -> set[tuple[int, int]]:
                 keep(i, j)
     numbers: dict[tuple[str, str], list[int]] = {}
     words: dict[str, list[int]] = {}
+    local_names: dict[str, list[int]] = {}
     for i, s in enumerate(sites):
         for item in s.registry_ids.items():
             numbers.setdefault(item, []).append(i)
         for word in distinctive(s.operator or "", s.country_iso2):
             words.setdefault(word, []).append(i)
+        for name in _local(s):
+            local_names.setdefault(name, []).append(i)
     for group in numbers.values():
         for i, j in combinations(group, 2):
             keep(i, j)
     for i, s in enumerate(sites):
         if s.lat is None or s.lon is None:
-            for word in distinctive(s.operator or "", s.country_iso2):
-                for j in words[word]:
+            shared = [words[word] for word in distinctive(s.operator or "", s.country_iso2)]
+            shared += [local_names[name] for name in _local(s)]
+            for group in shared:
+                for j in group:
                     keep(i, j)
     return found
 
@@ -344,7 +378,7 @@ def _check_capacities(conn: Connection, names: Mapping[int, SiteView]) -> list[F
     """A capacity keeps a single source, so its confidence is not worked out again: the failure keeps the former one
     (« was »), put back when the cause disappears. A capacity without value has nothing to convert."""
     failures = []
-    rows = conn.execute("SELECT c.*, p.unit AS product_unit, p.form_factors_json FROM atlas_capacities c "
+    rows = conn.execute("SELECT c.*, p.unit AS product_unit, p.form_factors_json, p.names_json FROM atlas_capacities c "
                         "JOIN atlas_products p ON p.key = c.product_key ORDER BY c.site_id, c.id").fetchall()
     for row in rows:
         site = names.get(row["site_id"])
@@ -359,7 +393,8 @@ def _check_capacities(conn: Connection, names: Mapping[int, SiteView]) -> list[F
             _write(conn, "atlas_capacities", row["id"], "ok", trust, kept)
             continue
         form = f", forme {row['form']}" if row["form"] else ""
-        detail = f"{row['product_key']} : unité {row['unit']}{form} sans conversion"
+        product = json.loads(row["names_json"]).get("fr", row["product_key"])
+        detail = f"{product} : unité {row['unit']}{form} sans conversion"
         _write(conn, "atlas_capacities", row["id"], "failed", "low",
                [*kept, {"code": "unit_unknown", "detail": detail, "was": trust}])
         failures.append(Failure("unit_unknown", site.id, site.name, site.country_iso2, detail))
