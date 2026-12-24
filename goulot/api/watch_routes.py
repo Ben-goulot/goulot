@@ -83,6 +83,12 @@ def _verdict(conn: Any, material_id: str) -> dict[str, Any] | None:
     return v
 
 
+def _tightening(result: dict[str, Any]) -> dict[str, Any]:
+    """The most severe tightening impact of an analysis, {} when it finds none."""
+    impacts = [c for c in result.get("commodity_impacts", []) if c.get("net_balance_effect") == "tightening"]
+    return max(impacts, key=lambda c: int(c.get("severity", 0)), default={})
+
+
 def _situation(conn: Any, events: list[dict[str, Any]], event_ids: list[str]) -> list[dict[str, Any]]:
     """What is behind the verdict, event by event: the analysis already paid for (no new AI call), or the triage's
     summary when there is none yet, and the sources read. Texts from sources and models, displayed as text."""
@@ -92,8 +98,7 @@ def _situation(conn: Any, events: list[dict[str, Any]], event_ids: list[str]) ->
             continue
         result = analysis.latest_valid(conn, e["id"]) or {}
         row = conn.execute("SELECT summary FROM events WHERE id = ?", (e["id"],)).fetchone()
-        tightening = [c for c in result.get("commodity_impacts", []) if c.get("net_balance_effect") == "tightening"]
-        main: dict[str, Any] = max(tightening, key=lambda c: c.get("severity", 0), default={})
+        main = _tightening(result)
         duration = main.get("expected_duration_days") or {}
         confidence = result.get("confidence") or {}
         out.append({
@@ -199,6 +204,7 @@ def _events(conn: Any, material_id: str, nodes: dict[str, dict[str, Any]], today
         label, kind = _status(dict(e))
         links = [r[0] for r in conn.execute("SELECT node_key FROM event_links WHERE event_id = ?", (e["id"],))]
         result = analysis.latest_valid(conn, e["id"])
+        severity = int(_tightening(result).get("severity", 0) if result else e["severity_hint"])
         hyp = next((h for h in (result or {}).get("hypotheses", []) if h["horizon"] == "20d"
                     and h["metric"] == "outright_price"), None)
         publishers = [r[0] for r in conn.execute(
@@ -225,6 +231,7 @@ def _events(conn: Any, material_id: str, nodes: dict[str, dict[str, Any]], today
             "details": details if e["origin"] == "hazard" else {},
             "why": link_reason(dict(e), links, nodes, details),
             "confirmation": e["confirmation"], "severity_hint": e["severity_hint"],
+            "level": mapdata.event_level(kind, severity),
         })
     return events
 
@@ -305,7 +312,7 @@ def build_router(ctx: AppContext) -> APIRouter:
             events = _events(conn, material_id, nodes, now())
             data["zones"] = mapdata.zones(conn, material_id, events)
         data["events"] = [{k: e[k] for k in ("id", "letter", "title", "place", "status", "status_label", "lat",
-                                              "lon", "nodes", "node_keys")} for e in events]
+                                              "lon", "nodes", "node_keys", "level")} for e in events]
         return mapdata.mark_exposure(data)
 
     @router.post("/materials/{material_id}/links")

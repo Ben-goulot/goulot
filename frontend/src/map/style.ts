@@ -98,6 +98,22 @@ export const EVENT_LOOK: Record<string, { filled: boolean; dashed: boolean; colo
   ended: { filled: false, dashed: false, color: GREY, label: "terminé" },
 };
 
+/** Ring around what an event touches, red or orange: the server judges the level (`event_level`). The word goes with
+ * it everywhere, and the red ring is the thicker one: color is never the only code. */
+export type Level = "serious" | "worrying";
+export const LEVEL: Record<Level, string> = { serious: "grave", worrying: "préoccupant" };
+
+/** The worst level among the events that touch a site: those linked to it, and those whose alert zone covers it. */
+export function siteLevel(
+  site: { node_key: string; exposed_by: string[] },
+  events: { id: string; node_keys: string[]; level: Level | "" }[],
+  zones: { id: string; event_id: string | null }[],
+): Level | "" {
+  const around = new Set(zones.filter((z) => site.exposed_by.includes(z.id)).map((z) => z.event_id));
+  const levels = events.filter((e) => e.node_keys.includes(site.node_key) || around.has(e.id)).map((e) => e.level);
+  return levels.includes("serious") ? "serious" : levels.includes("worrying") ? "worrying" : "";
+}
+
 export const MODE_DASH: Record<string, "sea" | "solid" | "dotted"> = {
   sea: "sea",
   river: "sea",

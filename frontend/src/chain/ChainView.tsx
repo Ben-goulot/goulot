@@ -183,7 +183,7 @@ export function ChainView(props: { materialId: string; onBack: () => void }) {
     mode === "mine" && vaultOpen && !presenting && my.data
       ? my.data.chain.sites
           .filter((x) => x.lat !== null && x.lon !== null)
-          .map((x) => ({ id: x.id, name: x.name, role: x.role, city: x.city, country_iso2: x.country_iso2, lat: x.lat!, lon: x.lon! }))
+          .map((x) => ({ id: x.id, name: x.name, role: x.role, city: x.city, country_iso2: x.country_iso2, lat: x.lat!, lon: x.lon!, node_key: x.node_key }))
       : null;
   const lowCount = chain.nodes.filter((n) => n.confidence === "low").length;
   const editable = chain.material.status === "review" || chain.material.status === "validated";

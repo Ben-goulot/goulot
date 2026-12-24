@@ -172,6 +172,14 @@ def _node_in_zone(node: dict[str, Any], zone: dict[str, Any]) -> bool:
             and node["country_iso2"] != "unknown" and geo.country_at(zone["lat"], zone["lon"]) == node["country_iso2"])
 
 
+def event_level(status: str, severity: int) -> str:
+    """The ring of what an event touches (docs/SPEC.md, section 8): "serious" (red) from severity 3, once the event is
+    confirmed; "worrying" (orange) from severity 2, or more while it is only an early signal; "" for no ring."""
+    if status == "ended" or severity < 2:
+        return ""
+    return "serious" if severity >= 3 and status != "early" else "worrying"
+
+
 def mark_exposure(data: dict[str, Any]) -> dict[str, Any]:
     """A flow or a node inside a zone is shown as exposed. The verdict engine is not told (docs/SPEC.md, section 5).
     The map of a material keeps only the world hot spots that touch its chain; all of them are listed on the home

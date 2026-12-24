@@ -17,13 +17,16 @@ import {
   kindsShown,
   LEGEND,
   legendOf,
+  LEVEL,
   loadHidden,
   MODE_DASH,
   OUTLINE,
   ROLE_KIND,
   saveHidden,
+  siteLevel,
   VERMILION,
   type LegendKey,
+  type Level,
   type SiteKind,
 } from "./style";
 
@@ -59,6 +62,7 @@ export type MapEvent = {
   lon: number | null;
   nodes: string[];
   node_keys: string[];
+  level: Level | "";
 };
 export type MapZone = {
   id: string;
@@ -80,8 +84,9 @@ export type MapData = {
   zones: MapZone[];
   events: MapEvent[];
 };
-/** A site of Ma chaîne: passed only while the vault is open, never used to frame the view. */
-export type MineSite = { id: string; name: string; role: string; city: string; country_iso2: string; lat: number; lon: number };
+/** A site of Ma chaîne: passed only while the vault is open, never used to frame the view. `node_key` is the site of the
+ * typical chain it was taken from, if any. */
+export type MineSite = { id: string; name: string; role: string; city: string; country_iso2: string; lat: number; lon: number; node_key: string | null };
 
 type Picked = { kind: "node"; key: string } | { kind: "event"; id: string } | { kind: "mine"; id: string } | { kind: "zone"; id: string };
 
@@ -218,12 +223,12 @@ function nodeRows(n: MapNode, events: MapEvent[]): string[] {
     n.global_share_pct !== null ? `Part mondiale : ${n.global_share_pct} %` : "Part mondiale inconnue",
     `Confiance : ${CONFIDENCE[n.confidence]}`,
     `Position : ${COORD_SOURCE[n.coord_source]}${n.added_by === "goulot" ? " · route probable, ajoutée par Goulot" : ""}`,
-    current.length ? `Événements : ${current.map((e) => `${e.letter} ${clip(e.title, 50)}`).join(" ; ")}` : "Aucun événement en cours",
+    current.length ? `Événements : ${current.map((e) => `${e.letter} ${clip(e.title, 50)}${e.level ? ` (${LEVEL[e.level]})` : ""}`).join(" ; ")}` : "Aucun événement en cours",
   ];
 }
 
 function eventRows(e: MapEvent): string[] {
-  return [`${e.letter} · ${clip(e.title, 80)}`, e.status_label, e.place ? clip(e.place, 80) : "", e.nodes.length ? `Maillons : ${e.nodes.map((n) => clip(n, 40)).join(", ")}` : ""].filter(Boolean);
+  return [`${e.letter} · ${clip(e.title, 80)}`, `${e.status_label}${e.level ? ` · ${LEVEL[e.level]}` : ""}`, e.place ? clip(e.place, 80) : "", e.nodes.length ? `Maillons : ${e.nodes.map((n) => clip(n, 40)).join(", ")}` : ""].filter(Boolean);
 }
 
 export function ChainMap(props: {
@@ -355,10 +360,14 @@ export function ChainMap(props: {
       });
       if (picked && pickKey(picked) === pickKey(pick)) el.classList.add("selected");
     };
-    const add = (el: HTMLButtonElement, lon: number, lat: number, label: string, rows: string[], pick: Picked) => {
+    const placed: [number, number][] = [];
+    const add = (el: HTMLButtonElement, lon: number, lat: number, label: string, rows: string[], pick: Picked, offset: [number, number] = [0, 0]) => {
       wire(el, lon, lat, label, rows, pick);
-      markers.push(new maplibregl.Marker({ element: el }).setLngLat([lon, lat]).addTo(map));
+      placed.push([lon, lat]);
+      markers.push(new maplibregl.Marker({ element: el, offset }).setLngLat([lon, lat]).addTo(map));
     };
+    // Unticking « Événement » also takes the rings away: whoever dislikes the blink can stop it.
+    const levelOf = (n: MapNode | undefined): Level | "" => (n && !hidden.has("event") ? siteLevel(n, data.events, data.zones) : "");
     for (const n of data.nodes) {
       const key = legendOf(n);
       if (key && hidden.has(key)) continue;
@@ -366,12 +375,17 @@ export function ChainMap(props: {
       const inZones = data.zones.filter((z) => n.exposed_by.includes(z.id));
       const rows = [...nodeRows(n, data.events), ...(inZones.length ? [`Dans une zone d'alerte : ${inZones.map((z) => z.label).join(" ; ")}`] : [])];
       const el = siteMarker(kindOf(n), approximate, false);
-      if (inZones.length) el.classList.add("exposed");
-      add(el, n.lon, n.lat, `${rows[0]}, ${rows[1]}${inZones.length ? ", dans une zone d'alerte" : ""}`, rows, { kind: "node", key: n.node_key });
+      const level = levelOf(n);
+      if (level) el.classList.add("ringed", level);
+      else if (inZones.length) el.classList.add("exposed");
+      add(el, n.lon, n.lat, `${rows[0]}, ${rows[1]}${level ? `, événement ${LEVEL[level]}` : ""}${inZones.length ? ", dans une zone d'alerte" : ""}`, rows, { kind: "node", key: n.node_key });
     }
     for (const s of props.mine ?? []) {
-      const rows = [clip(s.name, 80), `Site de Ma chaîne${s.city ? ` · ${clip(s.city, 60)}` : ""}`, countryName(s.country_iso2)];
-      add(siteMarker(ROLE_KIND[s.role] ?? "distributor", false, true), s.lon, s.lat, `${rows[0]}, site de Ma chaîne`, rows, { kind: "mine", id: s.id });
+      const level = levelOf(data.nodes.find((n) => n.node_key === s.node_key));
+      const rows = [clip(s.name, 80), `Site de Ma chaîne${s.city ? ` · ${clip(s.city, 60)}` : ""}`, countryName(s.country_iso2), ...(level ? [`Touché par un événement ${LEVEL[level]}`] : [])];
+      const el = siteMarker(ROLE_KIND[s.role] ?? "distributor", false, true);
+      if (level) el.classList.add("ringed", level);
+      add(el, s.lon, s.lat, `${rows[0]}, site de Ma chaîne${level ? `, événement ${LEVEL[level]}` : ""}`, rows, { kind: "mine", id: s.id });
     }
     // Zone labels: one column per spot, beside its centre, so that labels never pile up and the zone stays visible.
     const spots = new Map<string, MapZone[]>();
@@ -394,7 +408,13 @@ export function ChainMap(props: {
     if (!hidden.has("event")) {
       for (const e of data.events) {
         if (e.lat === null || e.lon === null) continue;
-        add(eventMarker(e), e.lon, e.lat, `Événement ${e.letter}, ${e.status_label} : ${clip(e.title, 80)}`, eventRows(e), { kind: "event", id: e.id });
+        // An event known only by its site has that site's position: drawn at the top left of its icon, which carries the
+        // ring (« moi » is at the top right, the zone labels start on the right).
+        const onSite = placed.some(([lon, lat]) => Math.abs(lon - e.lon!) < 0.01 && Math.abs(lat - e.lat!) < 0.01);
+        const el = eventMarker(e);
+        if (e.level && !onSite) el.classList.add("ringed", e.level);
+        const label = `Événement ${e.letter}, ${e.status_label}${e.level ? `, ${LEVEL[e.level]}` : ""} : ${clip(e.title, 80)}`;
+        add(el, e.lon, e.lat, label, eventRows(e), { kind: "event", id: e.id }, onSite ? [-18, -18] : undefined);
       }
     }
     return () => {
@@ -439,6 +459,16 @@ export function ChainMap(props: {
             <LegendSwatch k="me" kinds={[]} /> Site de Ma chaîne (coffre ouvert)
           </span>
         )}
+        {(Object.keys(LEVEL) as Level[])
+          .filter((level) => data.events.some((e) => e.level === level))
+          .map((level) => (
+            <span key={level} className="map-legend-note">
+              <span className="map-swatch" aria-hidden="true">
+                <span className={`map-ring ringed ${level}`} />
+              </span>
+              Touché par un événement {LEVEL[level]}
+            </span>
+          ))}
         <span className="map-legend-note">Rond blanc en pointillés : position approximative · trait vermillon : flux exposé</span>
       </fieldset>
       <div className="map" ref={box} role="region" aria-label="Carte de la chaîne : sites, flux, pays producteurs et événements" />

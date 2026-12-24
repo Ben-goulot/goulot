@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { GLYPH } from "./icons";
-import { counts, countryOpacity, EVENT_LOOK, KIND, kindLabel, kindOf, kindsShown, LEGEND, loadHidden, ROLE_KIND, saveHidden, VERMILION } from "./style";
+import { counts, countryOpacity, EVENT_LOOK, KIND, kindLabel, kindOf, kindsShown, LEGEND, LEVEL, loadHidden, ROLE_KIND, saveHidden, siteLevel, VERMILION } from "./style";
 
 /** WCAG contrast ratio of two #RRGGBB colors. */
 function contrast(a: string, b: string): number {
@@ -59,6 +59,26 @@ describe("map conventions", () => {
     expect(EVENT_LOOK.ongoing.filled).toBe(true);
     expect(EVENT_LOOK.preparing.filled || !EVENT_LOOK.preparing.dashed).toBe(false);
     expect(EVENT_LOOK.ended.dashed).toBe(false);
+  });
+  it("rings a site with the worst event that touches it: linked to it, or by its alert zone", () => {
+    const events = [
+      { id: "E1", node_keys: ["plant_a", "plant_b"], level: "worrying" as const },
+      { id: "E2", node_keys: ["plant_b"], level: "serious" as const },
+      { id: "E3", node_keys: ["plant_c"], level: "" as const },
+    ];
+    const zones = [{ id: "event:E2:own", event_id: "E2" }, { id: "strait:x", event_id: null }];
+    const level = (node_key: string, exposed_by: string[] = []) => siteLevel({ node_key, exposed_by }, events, zones);
+    expect(level("plant_a")).toBe("worrying");
+    expect(level("plant_b")).toBe("serious");
+    expect(level("plant_c")).toBe("");
+    expect(level("plant_d", ["event:E2:own"])).toBe("serious"); // inside the zone, not named by the event
+    expect(level("plant_a", ["event:E2:own"])).toBe("serious");
+    expect(level("plant_d", ["strait:x"])).toBe(""); // a world hot spot has no severity: its dashed outline stays
+    expect(level("plant_d", ["event:unknown:own"])).toBe("");
+  });
+  it("says the level in words, since red and orange look alike to some", () => {
+    expect(LEVEL.serious).toBe("grave");
+    expect(LEVEL.worrying).toBe("préoccupant");
   });
   it("counts each legend entry", () => {
     const c = counts([{ node_type: "plant" }, { node_type: "chokepoint" }, { node_type: "waterway" }, { node_type: "other", name: "Aéroport de Liège" }, { node_type: "material" }], { flow: 3 });

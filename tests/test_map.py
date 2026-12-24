@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
 from fastapi.testclient import TestClient
 
 from goulot.api.context import AppContext
@@ -42,11 +43,36 @@ def test_map_payload(client: TestClient, ctx: AppContext) -> None:
     assert west <= 4.14 <= east and south <= 51.95 <= north
     (event,) = [e for e in data["events"] if e["id"] == event_id]
     assert event["status"] == "ongoing" and "chokepoint_suez" in event["node_keys"]
+    assert event["level"] == "worrying"  # the analysis says 2
     (zone,) = [z for z in data["zones"] if z["event_id"] == event_id]
     assert zone["kind"] == "event" and zone["status"] == "En cours" and len(zone["label"]) <= 40
     assert zone["id"].endswith(":chokepoint_suez")  # the strait's outline from the table
     assert any(f["exposed_by"] == [zone["id"]] for f in data["flows"])
     assert client.get("/api/materials/not-a-uuid/map").status_code == 404
+
+
+@pytest.mark.parametrize(("status", "severity", "level"), [
+    ("ongoing", 4, "serious"), ("ongoing", 3, "serious"), ("preparing", 3, "serious"), ("ongoing", 2, "worrying"),
+    ("early", 4, "worrying"), ("early", 2, "worrying"), ("ongoing", 1, ""), ("early", 0, ""), ("ended", 4, "")])
+def test_an_event_is_ringed_by_its_severity_and_never_red_before_it_is_confirmed(status: str, severity: int,
+                                                                                 level: str) -> None:
+    assert mapdata.event_level(status, severity) == level
+
+
+def test_the_analysis_replaces_the_first_estimate_of_the_severity(client: TestClient, ctx: AppContext) -> None:
+    material_id, event_id = prepared(ctx)
+    with ctx.db.transaction() as conn:
+        conn.execute("UPDATE events SET severity_hint = 4 WHERE id = ?", (event_id,))
+    login(client, ctx)
+
+    def level() -> str:
+        events = client.get(f"/api/materials/{material_id}/map").json()["events"]
+        return str(next(e["level"] for e in events if e["id"] == event_id))
+
+    assert level() == "worrying"  # the analysis says 2: the triage's 4 no longer counts
+    with ctx.db.transaction() as conn:
+        conn.execute("UPDATE analyses SET state = 'quarantined' WHERE event_id = ?", (event_id,))
+    assert level() == "serious"  # no analysis: the triage's estimate
 
 
 def test_flow_from_the_gulf_goes_through_hormuz(ctx: AppContext) -> None:
