@@ -21,6 +21,7 @@ from goulot.atlas.registries import RegistryError, au_npi, ca_npri
 from goulot.atlas.text import one_line
 from goulot.chain.leadtimes import great_circle_km
 from goulot.collect.base import fold
+from goulot.collect.sitematch import company_words
 from goulot.db.connection import Database
 from goulot.net.client import fetch
 from goulot.net.transport import ResponseTooLarge
@@ -172,34 +173,80 @@ def _installations(conn: Connection, where: str, values: tuple[str, ...]) -> lis
     return [Installation(**dict(row)) for row in rows]
 
 
-def _only(candidates: list[Installation]) -> Installation | None:
+def _is_exact(site: Row) -> bool:
+    return site["precision"] == "exact" and site["lat"] is not None and site["lon"] is not None
+
+
+def _away_km(site: Row, installation: Installation) -> float:
+    return great_circle_km(site["lat"], site["lon"], installation.lat, installation.lon)
+
+
+def _same_town(site: Row, installation: Installation) -> bool:
+    town = fold(site["city"]).strip()
+    return bool(town) and fold(installation.city).strip() == town
+
+
+def _within_reach(site: Row, installation: Installation) -> bool:
+    if site["lat"] is None or site["lon"] is None:
+        return _same_town(site, installation)
+    limit = {"exact": EXACT_SITE_KM, "city": CITY_SITE_KM}.get(site["precision"])
+    # No limit: the point of a region or a country says nothing about a plant.
+    return limit is not None and _away_km(site, installation) <= limit
+
+
+def _candidates(site: Row, installations: list[Installation]) -> list[Installation]:
+    """Those within the site's reach that are its company's: by their operator and, only when none is, by the name of
+    the facility, its town left out (« Sarnia Refinery » names no company)."""
+    near = [i for i in installations if _within_reach(site, i)]
+    mine = [site["operator"], site["group_name"], *json.loads(site["legal_names_json"])]
+
+    def is_ours(theirs: str) -> bool:
+        return any(same_company(name, theirs, site["country_iso2"]) for name in mine)
+
+    def without_town(i: Installation) -> str:
+        town = company_words(i.city)
+        return " ".join(w for w in company_words(i.name) if w not in town)
+
+    return [i for i in near if is_ours(i.operator)] or [i for i in near if is_ours(without_town(i))]
+
+
+def _choose(site: Row, candidates: list[Installation]) -> Installation | None:
+    """The closest for an exact site. Else the only one; among several, the only one in the site's town."""
+    if _is_exact(site):
+        return min(candidates, key=lambda i: _away_km(site, i), default=None)
+    if len(candidates) > 1:
+        candidates = [i for i in candidates if _same_town(site, i)]
     return candidates[0] if len(candidates) == 1 else None
+
+
+def _taken(conn: Connection, site: Row, found: Installation, installations: list[Installation]) -> bool:
+    """One installation, one site: another site of the country has its number, or has none of this registry and could
+    be it too. An exact site is not held back by a less precise one."""
+    others = conn.execute("SELECT * FROM atlas_sites WHERE country_iso2 = ? AND merged_into IS NULL AND id <> ?",
+                          (site["country_iso2"], site["id"]))
+    for other in others:
+        numbers = json.loads(other["registry_ids_json"])
+        if found.registry in numbers:
+            if str(numbers[found.registry]) == found.registry_id:
+                return True
+        elif ((_is_exact(other) or not _is_exact(site)) and _within_reach(other, found)
+              and found in _candidates(other, installations)):
+            return True
+    return False
 
 
 def _match(conn: Connection, site: Row) -> Installation | None:
     numbers = json.loads(site["registry_ids_json"])
-    for registry in REGISTRY_KEYS:
-        if registry in numbers:
+    held = [registry for registry in REGISTRY_KEYS if registry in numbers]
+    if held:  # a site that has a number is that installation or none: another would contradict it
+        for registry in held:
             known = _installations(conn, "registry = ? AND registry_id = ?", (registry, str(numbers[registry])))
             if known:
                 return known[0]
-    country = site["country_iso2"]
-    names = [site["operator"], site["group_name"], *json.loads(site["legal_names_json"])]
-    theirs = [i for i in _installations(conn, "country_iso2 = ?", (country,))
-              if any(same_company(mine, other, country) for mine in names for other in (i.operator, i.name))]
-    if site["lat"] is None or site["lon"] is None:
-        town = fold(site["city"]).strip()
-        return _only([i for i in theirs if town and fold(i.city).strip() == town])
-
-    def away(installation: Installation) -> float:
-        return great_circle_km(site["lat"], site["lon"], installation.lat, installation.lon)
-
-    if site["precision"] == "exact":
-        near = [i for i in theirs if away(i) <= EXACT_SITE_KM]
-        return min(near, key=away) if near else None
-    if site["precision"] == "city":  # two plants of one company in the same area are not told apart by a town
-        return _only([i for i in theirs if away(i) <= CITY_SITE_KM])
-    return None  # the point of a region or a country says nothing about a plant
+        return None
+    installations = _installations(conn, "country_iso2 = ?", (site["country_iso2"],))
+    found = _choose(site, _candidates(site, installations))
+    return None if found is None or _taken(conn, site, found, installations) else found
 
 
 def _site_row(conn: Connection, site_id: int) -> Row | None:
@@ -208,15 +255,16 @@ def _site_row(conn: Connection, site_id: int) -> Row | None:
 
 
 def match_installation(conn: Connection, site_id: int) -> Installation | None:
-    """The installation that is this site: same registry number, else same company and close enough. Reads only."""
+    """The installation that is this site: the one of its registry number; without a number, one of its company,
+    close enough, that no other site could be. Reads only."""
     site = _site_row(conn, site_id)
     return _match(conn, site) if site else None
 
 
 def confirm_site(conn: Connection, site_id: int, now: datetime) -> bool:
-    """Applies the match in the caller's transaction: registry number, the registry's file as a source (once), the
-    official position when the site had no exact one, the town and province when empty. True when the registry
-    confirms the site. A merged site is left alone."""
+    """Applies the match in the caller's transaction: registry number, the official position when the site had no
+    exact one, the town and province when empty, and the registry's file as a source when something changed or none
+    was linked. True when the registry confirms the site. A merged site is left alone."""
     site = _site_row(conn, site_id)
     if site is None or site["merged_into"] is not None:
         return False
@@ -240,8 +288,8 @@ def confirm_site(conn: Connection, site_id: int, now: datetime) -> bool:
         "SELECT 1 FROM atlas_site_sources l JOIN atlas_sources s ON s.id = l.source_id WHERE l.site_id = ? "
         "AND l.field = '' AND s.url = (SELECT url FROM atlas_sources WHERE id = ?)",
         (site_id, found.source_id)).fetchone()
-    if not linked:
-        conn.execute("INSERT INTO atlas_site_sources (site_id, source_id, recorded_at) VALUES (?, ?, ?)",
+    if changes or not linked:  # a value added today has today's file as its source
+        conn.execute("INSERT OR IGNORE INTO atlas_site_sources (site_id, source_id, recorded_at) VALUES (?, ?, ?)",
                      (site_id, found.source_id, store.timestamp(now)))
     return True
 
@@ -250,10 +298,11 @@ def confirm_country(conn: Connection, registry: str, now: datetime) -> CountryRe
     """`confirm_site` for every site of the registry's country."""
     sites = conn.execute("SELECT id, precision FROM atlas_sites WHERE country_iso2 = ? AND merged_into IS NULL "
                          "ORDER BY id", (READERS[registry].COUNTRY,)).fetchall()
-    confirmed, precised = 0, 0
-    for site_id, precision in sites:
-        if confirm_site(conn, site_id, now):
-            confirmed += 1
-            after = conn.execute("SELECT precision FROM atlas_sites WHERE id = ?", (site_id,)).fetchone()[0]
-            precised += precision != "exact" and after == "exact"
-    return CountryReport(sites=len(sites), confirmed=confirmed, precised=precised)
+    confirmed: set[int] = set()
+    # A site that takes its number stops competing, which may free another: pass again until nothing new, so the
+    # result does not depend on the order of the sites.
+    while new := {site_id for site_id, _ in sites if site_id not in confirmed and confirm_site(conn, site_id, now)}:
+        confirmed |= new
+    exact = {r[0] for r in conn.execute("SELECT id FROM atlas_sites WHERE precision = 'exact'")}
+    precised = sum(precision != "exact" and site_id in exact for site_id, precision in sites)
+    return CountryReport(sites=len(sites), confirmed=len(confirmed), precised=precised)

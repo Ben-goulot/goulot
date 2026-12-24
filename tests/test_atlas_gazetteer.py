@@ -17,10 +17,11 @@ import pytest
 from goulot.atlas import export as atlas_export
 from goulot.atlas import store
 from goulot.atlas.names import distinctive, same_company
-from goulot.atlas.registries import RegistryError
+from goulot.atlas.registries import ImportReport, RegistryError
 from goulot.atlas.registries.gazetteer import (
     GazetteerReport,
     Installation,
+    confirm_country,
     confirm_site,
     import_gazetteer,
     match_installation,
@@ -336,13 +337,115 @@ def test_merged_site_is_skipped(tmp_path: Path) -> None:
     assert not confirm(db, gone) and dump(db) == before
 
 
+def test_value_filled_on_a_later_reading_links_that_days_file(tmp_path: Path) -> None:
+    db = atlas_db(tmp_path)
+    plant = site(db)
+
+    def read_on() -> list[str]:
+        return [r["read_on"] for r in rows(
+            db, "SELECT s.url, s.read_on FROM atlas_site_sources l JOIN atlas_sources s ON s.id = l.source_id "
+                "ORDER BY s.id") if r["url"] == store.map_source("npri")["url"]]
+
+    for day, town in ((0, ""), (1, "Port-Exemple"), (2, "Port-Exemple")):  # the third reading changes nothing
+        read(db, npri(north(1.0, City=town)), now=NOW + timedelta(days=day))
+        assert confirm(db, plant, NOW + timedelta(days=day))
+    assert one_site(db, plant)["city"] == "Port-Exemple"
+    assert read_on() == ["2026-12-23", "2026-12-24"]
+
+
+# --- one installation, one site -----------------------------------------------------------------------------
+def confirm_all(db: Database) -> int:
+    with db.transaction() as conn:
+        return confirm_country(conn, "npri", NOW).confirmed
+
+
+def numbers(db: Database) -> dict[str, str | None]:
+    return {r["name"]: json.loads(r["registry_ids_json"]).get("npri")
+            for r in rows(db, "SELECT name, registry_ids_json FROM atlas_sites")}
+
+
+@pytest.mark.parametrize("order", [1, -1])
+def test_one_installation_is_never_given_to_two_sites(tmp_path: Path, order: int) -> None:
+    db = atlas_db(tmp_path)
+    read(db, npri(north(0, "1")))
+    for name, km in [("South", -20.0), ("North", 20.0)][::order]:
+        site(db, name=name, precision="city", km=km)
+    assert confirm_all(db) == 0 and numbers(db) == {"South": None, "North": None}
+    with db.transaction() as conn:
+        conn.execute("UPDATE atlas_sites SET registry_ids_json = '{\"npri\": \"1\"}' WHERE name = 'South'")
+    assert confirm_all(db) == 1 and numbers(db) == {"South": "1", "North": None}
+
+    # North has two installations around it and takes the one of its town: South is then alone with the other.
+    two = atlas_db(tmp_path / "two")
+    read(two, npri(north(0, "1"), north(20.0, "2", City="Two Town")))
+    for name, km, town in [("South", -15.0, ""), ("North", 10.0, "Two Town")][::order]:
+        site(two, name=name, precision="city", km=km, city=town)
+    assert confirm_all(two) == 2 and numbers(two) == {"South": "1", "North": "2"}
+
+
+@pytest.mark.parametrize("order", [1, -1])
+def test_exact_site_comes_before_a_city_level_one(tmp_path: Path, order: int) -> None:
+    db = atlas_db(tmp_path)
+    read(db, npri(north(0, "1")))
+    for name, km, precision in [("Point", 1.0, "exact"), ("Town", 10.0, "city")][::order]:
+        site(db, name=name, km=km, precision=precision)
+    assert confirm_all(db) == 1 and numbers(db) == {"Point": "1", "Town": None}
+
+
+def test_operator_comes_before_the_name_of_the_facility(tmp_path: Path) -> None:
+    db = atlas_db(tmp_path)
+    other = north(1.0, "2", **{"Company Name": "Somebody Else", "Facility Name": "Acme"})
+    read(db, npri(north(4.0, "1"), other))
+    assert matched(db, site(db)) == "1"
+    alone = atlas_db(tmp_path / "alone")
+    read(alone, npri(other))
+    assert matched(alone, site(alone)) == "2"
+
+
+def test_facility_named_after_its_town_says_no_company(tmp_path: Path) -> None:
+    db = atlas_db(tmp_path)
+    read(db, npri(north(1.0, City="Exampleton",
+                        **{"Company Name": "Unrelated", "Facility Name": "Exampleton Refinery"})))
+    assert matched(db, site(db, operator="Exampleton Ltd")) is None
+
+
+def test_only_one_in_the_same_town_is_chosen_among_several(tmp_path: Path) -> None:
+    db = atlas_db(tmp_path)
+    read(db, npri(north(5.0, "1", City="Near Town"), north(10.0, "2", City="Other Town")))
+    assert matched(db, site(db, precision="city", city="Other Town")) == "2"
+    assert matched(db, site(db, precision="city", city="Third Town")) is None
+    read(db, npri(north(5.0, "1", City="Other Town"), north(10.0, "2", City="Other Town")))
+    assert matched(db, site(db, precision="city", city="Other Town")) is None
+
+
+def test_registry_number_missing_from_the_table_is_never_replaced(tmp_path: Path) -> None:
+    db = atlas_db(tmp_path)
+    read(db, npri(north(0.5, "1")))
+    plant = site(db, precision="city")
+    with db.transaction() as conn:
+        conn.execute("UPDATE atlas_sites SET registry_ids_json = '{\"npri\": \"999\"}' WHERE id = ?", (plant,))
+    before = dump(db)
+    assert matched(db, plant) is None and not confirm(db, plant)
+    assert dump(db) == before
+
+
 # --- names --------------------------------------------------------------------------------------------------
 def test_same_company_needs_every_word_of_the_shorter_name() -> None:
     assert same_company("Nova", "NOVA Chemicals Corporation (OBPS)", "CA")
     assert same_company("Acme Chemicals", "ACME CHEMICALS B.V.")
     assert not same_company("Canadian Fertilizers", "Canadian Natural Resources", "CA")
     assert not same_company(None, "Nova") and not same_company("Nova", "")
-    assert distinctive("Borealis Kemi Oy ASA Pte Sdn Bhd KK ULC JSC PJSC OJSC Tbk") == {"borealis", "kemi"}
+    assert distinctive("Zorblax Kemi Oy ASA Pte Sdn Bhd KK ULC JSC PJSC OJSC Tbk") == {"zorblax", "kemi"}
+
+
+def test_one_ordinary_word_in_common_is_not_the_same_company() -> None:
+    assert not same_company("Regal Oil", "Regal Metals Corporation", "CA")
+    assert not same_company("Exampleton Chemicals", "Exampleton Refining Company", "CA")
+    assert not same_company("Compagnie des Mines", "Mines de Cobalt", "CA")
+    assert same_company("Acme Chemical", "ACME Chemicals Corporation (OBPS)", "CA")
+    assert same_company("Zorblax Polymers", "Zorblax Polymer Inc")
+    assert distinctive("Zorblax Coal Operations Australasia") == {"zorblax"}
+    assert distinctive("Glass Metal") == {"glass"}  # « ss » stays; « Metal » as « Metals »
 
 
 def test_country_name_alone_never_makes_a_match() -> None:
@@ -379,16 +482,20 @@ def test_large_cap_only_for_the_registries_command(settings: Settings, monkeypat
     with pytest.raises(RegistryError, match="trop gros"):
         read(atlas_db(tmp_path / "au"), big, "npi")
 
-    caps: list[int] = []
+    transports: list[Any] = []
+
+    def built(allowlist: Any, transport: Any = None) -> httpx2.Client:
+        transports.append(transport)
+        return client(Web(NPI if len(transports) == 2 else NPRI))
+
     monkeypatch.setattr(cli, "load_settings", lambda: settings)
-    monkeypatch.setattr(atlas_cli, "AllowlistTransport", lambda allowlist, max_bytes: caps.append(max_bytes))
-    monkeypatch.setattr(atlas_cli, "build_client",
-                        lambda allowlist, **_: client(Web(NPI if len(caps) == 2 else NPRI)))
+    monkeypatch.setattr(atlas_cli, "build_client", built)
+    monkeypatch.setattr(atlas_cli.us_epa, "import_us", lambda *_: ImportReport())
     with store.open_db(settings, create=True).transaction() as conn:
         store.sync_products(conn, fixture_products(), NOW)
-    cli.main(["atlas", "registries", "--country", "ca"])
-    cli.main(["atlas", "registries", "--country", "au"])
-    assert caps == [25 * 1024 * 1024, 10 * 1024 * 1024]
+    for country in ("ca", "au", "us"):
+        cli.main(["atlas", "registries", "--country", country])
+    assert [t and t.max_bytes for t in transports] == [25 * 1024 * 1024, 10 * 1024 * 1024, None]
 
 
 # --- the command and the settings ---------------------------------------------------------------------------
