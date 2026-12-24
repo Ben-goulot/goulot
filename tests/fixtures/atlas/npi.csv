@@ -1,0 +1,13 @@
+﻿facility_id,registered_business_name,facility_name,abn,suburb,state,latitude,longitude,primary_anzsic_class_code,primary_anzsic_class_name,latest_report_year
+EX001,Southern Example Gas Pty Ltd,Harbour LNG,1,Gladstone Example,QLD,-23.8000,151.2500,0700,Oil and Gas Extraction,2024/2025
+EX002,Outback Coal Pty Ltd,Outback Mine,2,,NSW,-32.0000,150.9000,0600,Coal Mining,2014/2015
+EX003,Red Iron Ltd,Red Pit,3,Newman Example,WA,-23.3000,119.7000,0801,Iron Ore Mining,2023/2024
+EX004,Bay Refining,Bay Refinery,4,Geelong Example,VIC,-38.1000,144.4000,1701,Petroleum Refining,2024/2025
+EX005,Acid Example Pty Ltd,Acid Works,5,Kwinana Example,WA,-32.2000,115.8000,1812,Basic Organic Chemicals,2024/2025
+EX006,Alumina Example Ltd,Alumina Refinery,6,Pinjarra Example,WA,-32.6000,115.9000,2131,Alumina Production,2024/2025
+EX007,Gas Supply Example,City Gas,7,Exampleville,SA,-34.9000,138.6000,2700,Gas Supply,2024/2025
+EX008,Closed Lime Pty Ltd,Old Kiln,8,Exampleville,SA,-34.8000,138.5000,2031,Lime Manufacturing,2013/2014
+EX009,Haulage Example,Depot,9,Exampleville,SA,-34.7000,138.4000,4610,Road Freight,2024/2025
+EX010,Quarry Example,Stone Pit,10,Exampleville,SA,-34.6000,138.3000,0911,Gravel and Sand,2024/2025
+EX011,Lost Chemicals,No Position,11,Exampleville,SA,unknown,138.3000,1813,Basic Inorganic Chemicals,2024/2025
+EX012,Salt Example,Salt Works,12,Port Example,SA,-33.0000,137.6000,0990,Other Non-Metallic Mining,2024/2025

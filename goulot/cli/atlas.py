@@ -12,11 +12,12 @@ from goulot.atlas import export as atlas_export
 from goulot.atlas import series as atlas_series
 from goulot.atlas import store
 from goulot.atlas.products import load_products
-from goulot.atlas.registries import us_epa
+from goulot.atlas.registries import gazetteer, us_epa
 from goulot.atlas.text import count
 from goulot.db.connection import Database
 from goulot.net.allowlist import load_allowlist
 from goulot.net.client import build_client
+from goulot.net.transport import AllowlistTransport
 from goulot.security.secrets import get_secret
 from goulot.settings import Settings
 
@@ -111,8 +112,39 @@ def _check_series(settings: Settings) -> None:
             print(f"  rang {c.rank} · {c.source} · {c.series} · {c.status} · {_dates(c)}")
 
 
-def _registries(settings: Settings) -> None:
-    """One country so far (`--country us`, checked by the parser)."""
+def _several(n: int, one: str, several: str) -> str:
+    """For words that take their plural together; thousands apart, as written in French."""
+    return f"{n:,} {several if n > 1 else one}".replace(",", " ")
+
+
+def _directory(settings: Settings, registry: str, country: str) -> None:
+    """A registry of installations: its file is read, then confirms the sites of the country already on the map."""
+    db = store.open_db(settings)
+    source = store.map_source(registry)
+    print(f"Lecture du registre des installations ({country})…", flush=True)
+    allowlist = store.map_allowlist()
+    # Its file is larger than the usual cap: this command alone raises it, to the source's own.
+    client = build_client(allowlist, transport=AllowlistTransport(allowlist, max_bytes=source["max_mb"] * 1024 * 1024))
+    try:
+        read = gazetteer.import_gazetteer(db, client, registry, datetime.now(UTC))
+    finally:
+        client.close()
+    with db.transaction() as conn:
+        done = gazetteer.confirm_country(conn, registry, datetime.now(UTC))
+    kept = _several(read.kept, "installation retenue", "installations retenues")
+    total = f"{read.read:,}".replace(",", " ")
+    line = f"{country} : {kept} sur {total} ; "
+    if done.sites:
+        line += (f"{_several(done.confirmed, 'site confirmé', 'sites confirmés')}, "
+                 f"{_several(done.precised, 'position précisée', 'positions précisées')}")
+    else:
+        line += "aucun site de ce pays sur la carte pour l'instant, la liste est prête pour les prochains imports"
+    if read.unreadable:
+        line += f" ; {_several(read.unreadable, 'ligne illisible', 'lignes illisibles')}"
+    print(line + ".")
+
+
+def _us_registry(settings: Settings) -> None:
     db = store.open_db(settings)
     _product_names(db)
     print("Lecture du registre américain des usines chimiques : comptez environ cinq minutes.", flush=True)
@@ -130,12 +162,26 @@ def _registries(settings: Settings) -> None:
             print(f"  {error}")
 
 
-ACTIONS = {"sync-products": _sync_products, "status": _status, "export": _export, "check-series": _check_series,
-           "registries": _registries}
+def _registries(settings: Settings, country: str) -> None:
+    """`country` is one of the parser's choices."""
+    if country == "us":
+        _us_registry(settings)
+    elif country == "ca":
+        _directory(settings, "npri", "Canada")
+    elif country == "au":
+        _directory(settings, "npi", "Australie")
+    else:
+        print("Le portail européen est en panne : à réessayer plus tard.")
+
+
+ACTIONS = {"sync-products": _sync_products, "status": _status, "export": _export, "check-series": _check_series}
 
 
 def cmd_atlas(settings: Settings, args: argparse.Namespace) -> None:
     try:
-        ACTIONS[args.atlas_action](settings)
+        if args.atlas_action == "registries":
+            _registries(settings, args.country)
+        else:
+            ACTIONS[args.atlas_action](settings)
     except (store.AtlasMissing, ValueError) as exc:
         sys.exit(str(exc))

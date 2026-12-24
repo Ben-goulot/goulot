@@ -53,6 +53,30 @@ excluded_domains:  # jamais une source : payantes, ou licence sans usage commerc
 sources:
   - {id: epa_tri, publisher: "US EPA, Toxics Release Inventory", hosts: [data.epa.gov],
      licence: "domaine public (États-Unis)"}
+  # Répertoires d'installations : ils confirment et placent un site, sans dire ce qu'il fabrique. Une ligne est gardée
+  # si son code d'activité commence par un de ceux de la liste et si sa dernière déclaration date de since_year au moins.
+  - id: npri
+    publisher: "Environnement et Changement climatique Canada, INRP"
+    hosts: [data-donnees.az.ec.gc.ca]
+    licence: "Licence du gouvernement ouvert – Canada"
+    attribution: "Contient de l'information visée par la Licence du gouvernement ouvert – Canada."
+    url: "https://data-donnees.az.ec.gc.ca/api/file?path=%2Fsubstances%2Fplansreports%2Freporting-facilities-pollutant-release-and-transfer-data%2Fbulk-data-files-for-all-years-releases-disposals-transfers-and-facility-locations%2FNPRI-INRP_GeolocationsGeolocalisation_1993-present.csv"
+    max_mb: 25
+    since_year: 2015
+    # sables bitumineux, mines, raffineries, chimie, chaux, alumine et fonderies, terminal GNL de Kitimat
+    activities: ["21114", "2121", "2122", "2123", "3241", "3251", "3252", "3253", "32592", "32741", "331313", "33141",
+                 "48899"]
+  - id: npi
+    publisher: "Gouvernement australien, National Pollutant Inventory"
+    hosts: [data.gov.au]
+    licence: "CC BY 4.0"
+    attribution: "National Pollutant Inventory, © Commonwealth of Australia, CC BY 4.0."
+    url: "https://data.gov.au/data/dataset/043f58e0-a188-4458-b61c-04e5b540aea4/resource/f83cdee9-ebcb-4f24-941b-34bb2f0996cf/download/facilities.csv"
+    max_mb: 10
+    since_year: 2015
+    # mines, raffineries, chimie, chaux, alumine et fonderies, distribution de gaz
+    activities: ["0600", "0700", "080", "0990", "1701", "1709", "181", "182", "1831", "189", "2031", "2131", "2133",
+                 "2139", "2700"]
 
 batch_max_sites: 30
 wave_size: 12
