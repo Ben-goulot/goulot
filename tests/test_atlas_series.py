@@ -143,8 +143,8 @@ def test_check_series_statuses_from_simulated_transport(tmp_path: Path) -> None:
     def handler(request: httpx2.Request) -> httpx2.Response:
         code = request.url.params["I_COMMODITY"][:-1]
         if code == "100001":
-            return httpx2.Response(200, json=census_rows([("1000010000", "X", "KG", "2026-09", 10, 5),
-                                                          ("1000010000", "X", "KG", "2026-10", 10, 5)]))
+            return httpx2.Response(200, json=census_rows([("1000010000", "NOM P1", "KG", "2026-09", 10, 5),
+                                                          ("1000010000", "NOM P1", "KG", "2026-10", 10, 5)]))
         if code == "100002":
             return httpx2.Response(204)
         if code == "100003":
@@ -197,6 +197,19 @@ def test_proxy_series_ok_when_one_input_has_a_real_series(tmp_path: Path) -> Non
     assert (proxy.status, proxy.first_date, proxy.last_date) == ("ok", date(2001, 1, 2), date(2026, 12, 21))
 
 
+def test_proxy_is_read_after_its_inputs(tmp_path: Path) -> None:
+    db = base(tmp_path, product("a", spec(3, "us_census_trade", "9999010000", "customs")),
+              product("x", spec(5, "proxy", "a")))
+    rows = census_rows([("9999010000", "X", "KG", "2026-10", 10, 5)])
+    assert run(db, lambda request: httpx2.Response(200, json=rows))["x", "a"].status == "ok"
+
+
+def test_proxy_refuses_an_input_of_rank_4(tmp_path: Path) -> None:
+    db = base(tmp_path, product("a", spec(4, "eia", "RBRTE")), product("x", spec(5, "proxy", "a")))
+    found = run(db, lambda request: eia_answer(date(2026, 12, 21)))
+    assert found["a", "RBRTE"].status == "ok" and found["x", "a"].status == "aucun intrant lisible"
+
+
 def test_proxy_never_reads_another_proxy(tmp_path: Path) -> None:
     db = base(tmp_path, product("a", spec(3, "eia", "RBRTE")), product("b", spec(5, "proxy", "a")),
               product("c", spec(6, "eia", "RWTC")), product("x", spec(5, "proxy", "b+c")))
@@ -215,6 +228,30 @@ def test_xlsx_series_reported_as_format_until_the_reader_exists(tmp_path: Path) 
     db = base(tmp_path, product("x", spec(1, "world_bank_pink_sheet", "Urea", "monthly")))
     seen: list[httpx2.Request] = []
     assert run(db, lambda request: httpx2.Response(200), seen)["x", "Urea"].status == "format" and seen == []
+
+
+def test_history_asked_from_the_start(tmp_path: Path) -> None:
+    db = base(tmp_path, product("x", spec(1, "eia", "RBRTE"), spec(3, "us_census_trade", "999901", "customs")))
+    seen: list[httpx2.Request] = []
+    run(db, lambda request: httpx2.Response(204), seen)
+    asked = {r.url.host: r.url.params for r in seen}
+    assert asked["api.eia.gov"]["start"] == "1987-01-01"
+    assert asked["api.census.gov"]["time"] == "from 2013-01"
+
+
+def test_a_pause_comes_before_each_request(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    db = base(tmp_path, product("x", spec(1, "eia", "RBRTE"), spec(3, "us_census_trade", "999901", "customs"),
+                                spec(6, "stooq", "s"), spec(1, "czce", "MA"), spec(4, "bls_ppi", "W"),
+                                spec(2, "nbs_china_prices", "urea"), spec(1, "dce", "BZ")))
+    events: list[str] = []
+    monkeypatch.setattr(sources, "pause", lambda: events.append("pause"))
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        events.append("request")
+        return httpx2.Response(404)
+
+    run(db, handler)
+    assert events.count("request") >= 7 and events == ["pause", "request"] * (len(events) // 2)
 
 
 def test_daily_file_is_read_once_for_every_product(tmp_path: Path) -> None:
@@ -254,6 +291,24 @@ def test_unreadable_daily_files_are_said_so(tmp_path: Path) -> None:
     assert run(db, lambda request: httpx2.Response(404))["x", "MA"].status == "aucune donnée"
 
 
+@pytest.mark.parametrize(("away", "status"), [(10, "ok"), (20, "aucune donnée")])
+def test_closed_exchange_is_not_a_stopped_one(tmp_path: Path, away: int, status: str) -> None:
+    db = base(tmp_path, product("x", spec(1, "czce", "MA")))
+    closed_since = TODAY - timedelta(days=away)
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        day = date.fromisoformat(request.url.path.split("/")[-2])
+        return httpx2.Response(404) if day > closed_since else httpx2.Response(200, text=czce_file("MA"))
+
+    see(db, "x", "czce", "ok", "2016-03-15", "2026-12-01")
+    found = run(db, handler)["x", "MA"]
+    assert found.status == status
+    assert found.first_date == date(2016, 3, 15) and found.last_date is not None
+    assert found.last_date >= date(2026, 12, 1)
+    if away == 20:
+        assert found.last_date == date(2026, 12, 1)  # left as it was
+
+
 def test_bls_series_are_asked_in_one_request(tmp_path: Path) -> None:
     db = base(tmp_path, product("x", spec(4, "bls_ppi", "WPU06", "monthly")),
               product("y", spec(4, "bls_ppi", "WPU06", "monthly"), spec(4, "bls_ppi", "WPU07", "monthly")))
@@ -265,19 +320,41 @@ def test_bls_series_are_asked_in_one_request(tmp_path: Path) -> None:
                                            {"year": "2017", "period": "M01", "value": "2"}]},
             {"seriesID": "WPU07", "data": []}]}})
 
-    found = run(db, handler, seen, keys={})  # no key is not an error
-    assert len(seen) == 1
-    asked = json.loads(seen[0].content)
-    assert asked == {"seriesid": ["WPU06", "WPU07"], "startyear": "2017", "endyear": "2026"}
+    found = run(db, handler, seen)
+    assert [json.loads(r.content) for r in seen] == [
+        {"seriesid": ["WPU06", "WPU07"], "startyear": "2007", "endyear": "2026", "registrationkey": KEYS["bls"]}]
     assert found["x", "WPU06"].status == found["y", "WPU06"].status == "ok"
     assert found["y", "WPU06"].first_date == date(2017, 1, 1) and found["y", "WPU07"].status == "aucune donnée"
+
+
+def test_bls_without_a_key_asks_twenty_years_in_two_halves(tmp_path: Path) -> None:
+    db = base(tmp_path, product("x", spec(4, "bls_ppi", "WPU06", "monthly")))
+    seen: list[httpx2.Request] = []
+    refused: set[str] = set()
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        start = json.loads(request.content)["startyear"]
+        if start in refused:
+            return httpx2.Response(500)
+        year = "2008" if start == "2007" else "2026"
+        return httpx2.Response(200, json={"status": "REQUEST_SUCCEEDED", "Results": {"series": [
+            {"seriesID": "WPU06", "data": [{"year": year, "period": "M11", "value": "3"}]}]}})
+
+    found = run(db, handler, seen, keys={})  # no key is not an error
+    assert [(json.loads(r.content)["startyear"], json.loads(r.content)["endyear"]) for r in seen] == [
+        ("2007", "2016"), ("2017", "2026")]
+    assert (found["x", "WPU06"].first_date, found["x", "WPU06"].last_date) == (date(2008, 11, 1), date(2026, 11, 1))
+    for half in ("2007", "2017"):  # never half a history taken for the whole
+        refused.clear()
+        refused.add(half)
+        assert run(db, handler, keys={})["x", "WPU06"].status == "refus du service (HTTP 500)"
 
 
 def test_bls_splits_what_the_service_would_refuse(tmp_path: Path) -> None:
     db = base(tmp_path, product("x", *[spec(4, "bls_ppi", f"S{i:02}", "monthly") for i in range(30)]))
     seen: list[httpx2.Request] = []
     run(db, lambda request: httpx2.Response(200, json={"status": "REQUEST_SUCCEEDED"}), seen, keys={})
-    assert [len(json.loads(r.content)["seriesid"]) for r in seen] == [25, 5]
+    assert [len(json.loads(r.content)["seriesid"]) for r in seen] == [25, 25, 5, 5]
     seen.clear()
     run(db, lambda request: httpx2.Response(200, json={"status": "REQUEST_SUCCEEDED"}), seen)
     assert len(seen) == 1
@@ -363,19 +440,115 @@ def test_status_never_repeats_the_source_text(tmp_path: Path) -> None:
     with db.connect() as conn:
         kept = [tuple(r) for r in conn.execute("SELECT * FROM atlas_series")]
     assert len(found) == 6 and all(c.status != "ok" for c in found)
-    assert "SENTINEL" not in repr((kept, found, said)) and len(said) == 6  # one line per source
+    assert "SENTINEL" not in repr((kept, found, said))
+    assert len([line for line in said if line.startswith("Lecture : ")]) == 6  # one line per source
+
+
+def test_failures_are_said_with_the_class_never_the_message(tmp_path: Path) -> None:
+    db = base(tmp_path, product("x", spec(1, "eia", "RBRTE"), spec(2, "nbs_china_prices", "urea"),
+                                spec(3, "us_census_trade", "999901", "customs"), spec(4, "bls_ppi", "W")))
+    said: list[str] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        raise KeyError("CANARY https://example.org/?api_key=1")
+
+    found = check_series(db, client(handler), KEYS.get, NOW, said.append)
+    assert {c.status for c in found} == {"réponse illisible"}
+    assert "eia RBRTE : réponse illisible (KeyError)." in said
+    assert "us_census_trade 999901 : réponse illisible (KeyError)." in said
+    assert "bls_ppi W : réponse illisible (KeyError)." in said
+    assert "nbs_china_prices : réponse illisible (KeyError)." in said
+    assert "CANARY" not in repr(said)
+
+
+def test_unread_past_days_and_oldest_release_are_said(tmp_path: Path) -> None:
+    db = base(tmp_path, product("x", spec(1, "czce", "MA")), product("y", spec(2, "nbs_china_prices", "methanol")))
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        path = request.url.path
+        if "FutureDataDaily" in path:
+            return httpx2.Response(200, text=czce_file("MA")) if "/2026/202612" in path else httpx2.Response(429)
+        if path == "/sj/zxfb/":
+            return httpx2.Response(200, text=release_link(2026, 12, "中"))
+        if path.endswith("t202612_2.html"):
+            return httpx2.Response(200, text=release(2026, 12, "中", "甲醇"))
+        return httpx2.Response(429)
+
+    said: list[str] = []
+    check_series(db, client(handler), KEYS.get, NOW, said.append)
+    assert "Bourse de Zhengzhou : 11 jours passés non lus : refus du service (HTTP 429)." in said
+    assert "Statistiques chinoises : plus ancien communiqué non lu : refus du service (HTTP 429)." in said
+
+
+def test_sources_not_read_yet_are_not_announced_as_read(tmp_path: Path) -> None:
+    names = {"world_bank_pink_sheet": "Banque mondiale", "eu_oil_bulletin": "bulletin pétrolier européen",
+             "acer_lng": "prix du GNL de l'ACER", "gfex": "bourse de Guangzhou", "comtrade": "comtrade"}
+    db = base(tmp_path, product("x", *[spec(1, source, "a") for source in names]))
+    said: list[str] = []
+    check_series(db, client(lambda request: httpx2.Response(500)), KEYS.get, NOW, said.append)
+    assert sorted(said) == sorted(f"Pas encore lisible : {name} (1 série)." for name in names.values())
+
+
+def test_series_removed_meanwhile_is_skipped(tmp_path: Path) -> None:
+    db = base(tmp_path, product("x", spec(1, "eia", "RBRTE"), spec(6, "stooq", "s")))
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        with db.transaction() as conn:  # « sync-products » in another Terminal
+            conn.execute("DELETE FROM atlas_series WHERE source = 'eia'")
+        if request.url.host == "api.eia.gov":
+            return eia_answer(date(2026, 12, 21))
+        return httpx2.Response(200, content=b"Date,Close\n2026-12-22,3\n")
+
+    assert [(c, f.status) for (_, c), f in run(db, handler).items()] == [("s", "ok")]
+
+
+def test_known_history_only_grows(tmp_path: Path) -> None:
+    """A product dropped by the next release keeps the last day it was read."""
+    db = base(tmp_path, product("x", spec(2, "nbs_china_prices", "methanol", "tenday")),
+              product("y", spec(2, "nbs_china_prices", "lfp", "tenday")))
+    listed = [(2026, 12, "中")]
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        path = request.url.path
+        if path == "/sj/zxfb/":
+            return httpx2.Response(200, text=release_link(*listed[0]))
+        if path == "/sj/zxfb/index_1.html":
+            return httpx2.Response(200, text=release_link(2022, 1, "中"))
+        if path.endswith("t202201_2.html"):
+            return httpx2.Response(200, text=release(2022, 1, "中", "甲醇"))
+        if path.endswith("t202612_2.html"):
+            return httpx2.Response(200, text=release(2026, 12, "中", "甲醇", "磷酸铁锂"))
+        if path.endswith("t202612_3.html"):
+            return httpx2.Response(200, text=release(2026, 12, "下", "苯乙烯"))
+        return httpx2.Response(404)
+
+    run(db, handler)
+    listed[0] = (2026, 12, "下")
+    found = run(db, handler)
+    methanol, lfp = found["x", "methanol"], found["y", "lfp"]  # the second was never in the oldest release
+    assert (methanol.status, methanol.first_date, methanol.last_date) == ("arrêtée", date(2022, 1, 20),
+                                                                          date(2026, 12, 20))
+    assert (lfp.status, lfp.last_date) == ("arrêtée", date(2026, 12, 20))
+    assert best(db, "x", date(2025, 6, 1)) == "nbs_china_prices"
+
+
+def test_check_time_is_kept_to_the_second(tmp_path: Path) -> None:
+    db = base(tmp_path, product("x", spec(1, "gfex", "a")))
+    check_series(db, client(lambda request: httpx2.Response(500)), KEYS.get, NOW.replace(microsecond=5))
+    with db.connect() as conn:
+        assert conn.execute("SELECT checked_at FROM atlas_series").fetchone()[0] == "2026-12-23T09:00:00+00:00"
 
 
 def test_check_series_never_opens_the_app_base(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     db = base(tmp_path, product("x", spec(1, "eia", "RBRTE")))
     opened: list[str] = []
-    real = Database.connect
+    real = Database._connect
 
     def spy(self: Database) -> Any:
         opened.append(self.path.name)
         return real(self)
 
-    monkeypatch.setattr(Database, "connect", spy)
+    monkeypatch.setattr(Database, "_connect", spy)
     run(db, lambda request: eia_answer(date(2026, 12, 21)))
     assert opened and set(opened) == {"carte.sqlite"}
 
@@ -408,10 +581,41 @@ def test_customs_code_covering_several_goods_is_not_a_price(tmp_path: Path) -> N
         assert "SENTINEL" not in repr([tuple(r) for r in conn.execute("SELECT * FROM atlas_series")])
 
 
-def test_customs_code_with_a_single_line_needs_no_name(tmp_path: Path) -> None:
-    db = base(tmp_path, product("x", spec(3, "us_census_trade", "999901", "customs")))
+def test_customs_code_with_a_single_line_needs_no_name_when_chosen_by_hand(tmp_path: Path) -> None:
+    db = base(tmp_path, product("x", spec(3, "us_census_trade", "9999010000", "customs")))
     rows = census_rows([("9999010000", "WORDED OTHERWISE", "KG", "2026-10", 10, 5)])
-    assert run(db, lambda request: httpx2.Response(200, json=rows))["x", "999901"].status == "ok"
+    said: list[str] = []
+    (found,) = check_series(db, client(lambda request: httpx2.Response(200, json=rows)), KEYS.get, NOW, said.append)
+    assert found.status == "ok" and found.last_date == date(2026, 10, 1)
+    assert said[1:] == ["  9999010000 · WORDED OTHERWISE"]
+
+
+@pytest.mark.parametrize("lines", [1, 2])
+def test_unnamed_single_line_of_a_short_code_is_to_be_checked(tmp_path: Path, lines: int) -> None:
+    db = base(tmp_path, product("a", spec(3, "us_census_trade", "999901", "customs")),
+              product("x", spec(5, "proxy", "a")))
+    rows = [("9999010000", "WORDED OTHERWISE", "KG", "2026-10", 90, 5),
+            ("9999010090", "A LIQUID", "L", "2026-10", 10, 5)][:lines]  # only the unit of most value is kept
+    said: list[str] = []
+    found = check_series(db, client(lambda request: httpx2.Response(200, json=census_rows(rows))), KEYS.get, NOW,
+                         said.append)
+    assert [c.status for c in found] == ["libellé à vérifier", "aucun intrant lisible"]
+    assert "  9999010000 · WORDED OTHERWISE" in said
+    assert found[0].last_date is None and best(db, "a") is None
+
+
+def test_customs_readers_judge_each_product_by_its_own_name(tmp_path: Path) -> None:
+    code = spec(3, "us_census_trade", "999901", "customs")
+    db = base(tmp_path, product("x", code), product("y", code))
+    rows = census_rows([("9999010010", "NOM X PURE", "KG", "2026-09", 10, 5),
+                        ("9999010090", "NOM Y PURE", "KG", "2026-10", 10, 5)])
+    seen: list[httpx2.Request] = []
+    found = run(db, lambda request: httpx2.Response(200, json=rows), seen)
+    assert [(found[k, "999901"].status, found[k, "999901"].last_date) for k in "xy"] == [
+        ("ok", date(2026, 9, 1)), ("ok", date(2026, 10, 1))]
+    assert len(seen) == 2
+
+
 
 
 # --- command ----------------------------------------------------------------------------------------------

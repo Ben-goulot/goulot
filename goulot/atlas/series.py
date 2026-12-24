@@ -7,7 +7,6 @@ linked to the user's materials would single them out."""
 from __future__ import annotations
 
 import json
-import logging
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
@@ -17,13 +16,12 @@ from typing import Any
 import httpx2
 
 from goulot.atlas.products import SeriesSpec
+from goulot.atlas.store import timestamp
 from goulot.db.connection import Database
 from goulot.net.client import fetch
 from goulot.prices import czce, exchange_files, nbs, shfe, sources
 from goulot.prices.collect import HISTORY_START, SecretGetter, status_of
 from goulot.prices.sources import PriceSourceError
-
-log = logging.getLogger("goulot.atlas.series")
 
 OK = "ok"
 STOPPED = "arrêtée"
@@ -33,6 +31,7 @@ NO_DATA = "aucune donnée"
 # Written by `census_unit_prices` in `info["status"]`, kept as they are.
 CENSUS_REASONS = frozenset({"aucune importation publiée à ce code", "quantités non publiées pour ce code"})
 SEVERAL_GOODS = "plusieurs produits"
+UNCHECKED_WORDING = "libellé à vérifier"  # one tariff line, which does not name the product
 NO_INPUT = "aucun intrant lisible"
 UNKNOWN_INPUT = "intrant inconnu : "
 
@@ -40,13 +39,17 @@ UNKNOWN_INPUT = "intrant inconnu : "
 STOPPED_AFTER = {rhythm: timedelta(days=days) for rhythm, days in
                  (("daily", 45), ("weekly", 60), ("tenday", 60), ("monthly", 180), ("customs", 180))}
 EXCEL_SOURCES = frozenset({"world_bank_pink_sheet", "eu_oil_bulletin"})
+# Sources of the plan's list that nothing reads yet; any other source without a reader keeps its own name.
+NOT_READ_YET = {"world_bank_pink_sheet": "Banque mondiale", "eu_oil_bulletin": "bulletin pétrolier européen",
+                "acer_lng": "prix du GNL de l'ACER", "gfex": "bourse de Guangzhou"}
 PROXY = "proxy"
 DALIAN_HOME = "https://www.dce.com.cn/"
-NEWEST_FILE_DAYS = 10
+NEWEST_FILE_DAYS = 15  # longer than the longest closure of the Chinese exchanges
 NBS_RECENT_PAGES = 5
 BLS_PER_REQUEST = 50  # the service's limit with a key, and half of it without
 BLS_PER_REQUEST_NO_KEY = 25
-BLS_YEARS = 10  # what the service gives without a key
+BLS_YEARS = 20  # back to the crises the map measures, and what one request gives with a key
+BLS_YEARS_NO_KEY = 10
 WORDING_CHARS = 80
 
 
@@ -69,6 +72,7 @@ class _Row:
     series: str
     rhythm: str
     names: tuple[str, ...]  # of the product: a customs code may cover several products
+    known_last: str | None = None  # the last day an earlier check saw
 
 
 @dataclass(frozen=True)
@@ -112,11 +116,19 @@ def _span(days: Iterable[date]) -> _Seen:
     return _Seen(first=min(found), last=max(found)) if found else _Seen(NO_DATA)
 
 
-def _failed(exc: Exception) -> _Seen:
-    return _Seen(status_of(exc))
+def _printable(text: str) -> str:
+    return "".join(c for c in text if c.isprintable())[:WORDING_CHARS]
 
 
-def _each(rows: list[_Row], group: Callable[[_Row], Any], read: Callable[[_Row], _Seen]) -> dict[_Row, _Seen]:
+def _failed(ctx: _Context, what: str, exc: Exception) -> _Seen:
+    """Said on the screen with the class of the exception, never its text: it may carry a key or the source's words."""
+    status = status_of(exc)
+    ctx.progress(f"{_printable(what)} : {status} ({type(exc).__name__}).")
+    return _Seen(status)
+
+
+def _each(ctx: _Context, rows: list[_Row], group: Callable[[_Row], Any],
+          read: Callable[[_Row], _Seen]) -> dict[_Row, _Seen]:
     """One read per group of rows; its failure stops that group only."""
     done: dict[Any, _Seen] = {}
     for row in rows:
@@ -124,7 +136,7 @@ def _each(rows: list[_Row], group: Callable[[_Row], Any], read: Callable[[_Row],
             try:
                 done[group(row)] = read(row)
             except Exception as exc:  # whatever a source sends must not stop the others
-                done[group(row)] = _failed(exc)
+                done[group(row)] = _failed(ctx, f"{row.source} {row.series}", exc)
     return {row: done[group(row)] for row in rows}
 
 
@@ -135,11 +147,7 @@ def _eia(ctx: _Context, rows: list[_Row]) -> dict[_Row, _Seen]:
         sources.pause()
         return _span(day for day, _ in sources.eia(ctx.http, key, row.series, HISTORY_START["daily"]))
 
-    return _each(rows, lambda row: row.series, read)
-
-
-def _printable(text: str) -> str:
-    return "".join(c for c in text if c.isprintable())[:WORDING_CHARS]
+    return _each(ctx, rows, lambda row: row.series, read)
 
 
 def _census(ctx: _Context, rows: list[_Row]) -> dict[_Row, _Seen]:
@@ -152,13 +160,15 @@ def _census(ctx: _Context, rows: list[_Row]) -> dict[_Row, _Seen]:
         if reason in CENSUS_REASONS:
             return _Seen(reason)
         codes = info.get("codes", [])
-        if not info.get("named") and len(codes) > 1:  # their average is the price of none of them
+        if codes and not info.get("named"):
             for code, label in zip(codes, info["labels"], strict=True):
                 ctx.progress(f"  {_printable(code)} · {_printable(label)}")  # shown, never stored
-            return _Seen(SEVERAL_GOODS)
+            if not (len(row.series) == 10 and row.series.isdigit()):  # ten digits: the code was chosen by hand
+                # The average of several goods is the price of none; a single line may still be another good.
+                return _Seen(SEVERAL_GOODS if len(codes) > 1 else UNCHECKED_WORDING)
         return _span(point[0] for point in points)
 
-    return _each(rows, lambda row: (row.series, row.names), read)
+    return _each(ctx, rows, lambda row: (row.series, row.names), read)
 
 
 def _stooq(ctx: _Context, rows: list[_Row]) -> dict[_Row, _Seen]:
@@ -166,22 +176,28 @@ def _stooq(ctx: _Context, rows: list[_Row]) -> dict[_Row, _Seen]:
         sources.pause()
         return _span(day for day, _ in sources.stooq(ctx.http, row.series))
 
-    return _each(rows, lambda row: row.series, read)
+    return _each(ctx, rows, lambda row: row.series, read)
 
 
 def _bls(ctx: _Context, rows: list[_Row]) -> dict[_Row, _Seen]:
     key = ctx.secret("bls")  # optional: the service answers without one
     codes = sorted({row.series for row in rows})
     size = BLS_PER_REQUEST if key else BLS_PER_REQUEST_NO_KEY
+    span = BLS_YEARS if key else BLS_YEARS_NO_KEY
+    first_year = ctx.today.year - BLS_YEARS + 1
     seen: dict[str, _Seen] = {}
     for start in range(0, len(codes), size):
         chunk = codes[start:start + size]
+        days: dict[str, list[date]] = {code: [] for code in chunk}
         try:
-            sources.pause()
-            found = sources.bls(ctx.http, key, chunk, ctx.today.year - BLS_YEARS + 1, ctx.today.year)
-            seen.update({code: _span(day for day, _ in found.get(code, [])) for code in chunk})
-        except Exception as exc:
-            seen.update(dict.fromkeys(chunk, _failed(exc)))
+            for year in range(first_year, ctx.today.year + 1, span):
+                sources.pause()
+                found = sources.bls(ctx.http, key, chunk, year, year + span - 1)
+                for code in chunk:
+                    days[code] += [day for day, _ in found.get(code, [])]
+            seen.update({code: _span(days[code]) for code in chunk})
+        except Exception as exc:  # never half a history taken for the whole
+            seen.update(dict.fromkeys(chunk, _failed(ctx, f"bls_ppi {', '.join(chunk)}", exc)))
     return {row: seen[row.series] for row in rows}
 
 
@@ -197,7 +213,7 @@ def _past_days(today: date) -> list[date]:
     return days
 
 
-def _exchange(ex: exchange_files.Exchange) -> Reader:
+def _exchange(ex: exchange_files.Exchange, label: str) -> Reader:
     """One file serves every product: the newest one, then one trading day a year back to 2016."""
 
     def file_of(ctx: _Context, day: date) -> dict[str, float]:
@@ -223,13 +239,19 @@ def _exchange(ex: exchange_files.Exchange) -> Reader:
 
     def read(ctx: _Context, rows: list[_Row]) -> dict[_Row, _Seen]:
         files = newest(ctx)
+        if not files:  # a closed or silent exchange says nothing about its products: the known dates stay
+            return dict.fromkeys(rows, _Seen(NO_DATA))
+        unread: list[str] = []
         for day in _past_days(ctx.today):
             if day in files:
                 continue
             try:
                 files[day] = file_of(ctx, day)
             except Exception as exc:  # a day of the past that fails only shortens the known history
-                log.info("exchange day not read: source=%s day=%s reason=%s", ex.source, day, status_of(exc))
+                unread.append(status_of(exc))
+        if unread:
+            count = "1 jour passé non lu" if len(unread) == 1 else f"{len(unread)} jours passés non lus"
+            ctx.progress(f"{label[0].upper()}{label[1:]} : {count} : {', '.join(sorted(set(unread)))}.")
         return {row: _span(day for day, found in files.items() if row.series in found) for row in rows}
 
     return read
@@ -298,14 +320,16 @@ def _nbs(ctx: _Context, rows: list[_Row]) -> dict[_Row, _Seen]:
         if old is not None and old[0] != latest[0]:
             first, earliest = listing.prices(*old)
     except Exception as exc:  # the newest release stands: only the history stays unknown
-        log.info("oldest NBS release not read: reason=%s", status_of(exc))
+        ctx.progress(f"Statistiques chinoises : plus ancien communiqué non lu : {status_of(exc)}.")
 
-    def seen(slug: str) -> _Seen:
-        if slug in current:
-            return _span([first, last] if first and slug in earliest else [last])
-        return _Seen(STOPPED, first, first) if slug in earliest else _Seen(NO_DATA)
+    def seen(row: _Row) -> _Seen:
+        if row.series in current:
+            return _span([first, last] if first and row.series in earliest else [last])
+        if row.series in earliest:
+            return _Seen(STOPPED, first, first)
+        return _Seen(STOPPED if row.known_last else NO_DATA)  # dropped since an earlier check, or never listed
 
-    return {row: seen(row.series) for row in rows}
+    return {row: seen(row) for row in rows}
 
 
 def _dalian(ctx: _Context, rows: list[_Row]) -> dict[_Row, _Seen]:
@@ -321,8 +345,8 @@ READERS: dict[str, tuple[str, Reader]] = {
     "bls_ppi": ("BLS", _bls),
     "us_census_trade": ("douanes américaines", _census),
     "stooq": ("Stooq", _stooq),
-    czce.EXCHANGE.source: ("bourse de Zhengzhou", _exchange(czce.EXCHANGE)),
-    shfe.EXCHANGE.source: ("bourse de Shanghai", _exchange(shfe.EXCHANGE)),
+    czce.EXCHANGE.source: ("bourse de Zhengzhou", _exchange(czce.EXCHANGE, "bourse de Zhengzhou")),
+    shfe.EXCHANGE.source: ("bourse de Shanghai", _exchange(shfe.EXCHANGE, "bourse de Shanghai")),
     nbs.SOURCE: ("statistiques chinoises", _nbs),
     "dce": ("bourse de Dalian", _dalian),
 }
@@ -333,7 +357,8 @@ def _rows(db: Database) -> tuple[list[_Row], set[str]]:
     with db.connect() as conn:
         names = {r["key"]: tuple(json.loads(r["names_json"]).values())
                  for r in conn.execute("SELECT key, names_json FROM atlas_products")}
-        rows = [_Row(r["product_key"], r["rank"], r["source"], r["series"], r["rhythm"], names[r["product_key"]])
+        rows = [_Row(r["product_key"], r["rank"], r["source"], r["series"], r["rhythm"], names[r["product_key"]],
+                     r["last_date"])
                 for r in conn.execute("SELECT * FROM atlas_series ORDER BY source, series, product_key")]
     return rows, set(names)
 
@@ -363,7 +388,7 @@ def _day(text: str | None) -> date | None:
 
 
 def _write(db: Database, results: list[tuple[_Row, _Seen]], now: datetime) -> list[SeriesCheck]:
-    """The known dates survive a failed check, and a later first day never replaces an earlier one."""
+    """The known history only grows: the first day goes back and the last one forward, whatever the status."""
     checks = []
     with db.transaction() as conn:
         for row, seen in results:
@@ -371,10 +396,13 @@ def _write(db: Database, results: list[tuple[_Row, _Seen]], now: datetime) -> li
             last = seen.last.isoformat() if seen.last else None
             stored = conn.execute(
                 "UPDATE atlas_series SET last_status = ?, first_date = MIN(COALESCE(first_date, ?), "
-                "COALESCE(?, first_date)), last_date = COALESCE(?, last_date), checked_at = ? "
+                "COALESCE(?, first_date)), last_date = MAX(COALESCE(last_date, ?), COALESCE(?, last_date)), "
+                "checked_at = ? "
                 "WHERE product_key = ? AND source = ? AND series = ? RETURNING first_date, last_date",
-                (seen.status, first, first, last, now.isoformat(), row.product_key, row.source, row.series),
+                (seen.status, first, first, last, last, timestamp(now), row.product_key, row.source, row.series),
             ).fetchone()
+            if stored is None:  # removed meanwhile by « sync-products »
+                continue
             checks.append(SeriesCheck(row.product_key, row.rank, row.source, row.series, str(seen.status),
                                       _day(stored["first_date"]), _day(stored["last_date"])))
     return checks
@@ -389,8 +417,12 @@ def check_series(db: Database, http: httpx2.Client, secret: SecretGetter, now: d
     done: list[tuple[_Row, _Seen]] = []
     for source in sorted({row.source for row in rows}, key=lambda s: (s == PROXY, s)):
         group = [row for row in rows if row.source == source]
-        label, reader = READERS.get(source, ("indices calculés" if source == PROXY else source, None))
-        progress(f"Lecture : {label} ({len(group)} série{'s' if len(group) > 1 else ''})…")
+        label, reader = READERS.get(source, ("indices calculés", None))
+        count = f"{len(group)} série{'s' if len(group) > 1 else ''}"
+        if reader is None and source != PROXY:
+            progress(f"Pas encore lisible : {NOT_READ_YET.get(source, _printable(source))} ({count}).")
+        else:
+            progress(f"Lecture : {label} ({count})…")
         if source == PROXY:
             seen = {row: _proxy(row, done, products) for row in group}
         elif reader is None:
@@ -399,7 +431,7 @@ def check_series(db: Database, http: httpx2.Client, secret: SecretGetter, now: d
             try:
                 seen = reader(ctx, group)
             except Exception as exc:  # a failure of one source never stops the others
-                seen = dict.fromkeys(group, _failed(exc))
+                seen = dict.fromkeys(group, _failed(ctx, source, exc))
         results = [(row, _dated(row, seen[row], ctx.today)) for row in group]
         done += results
         checks += _write(db, results, now)

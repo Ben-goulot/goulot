@@ -132,7 +132,7 @@ def source_reliability(url: str) -> float:
     return domain_reliability(normalize_host(parts.hostname or ""), parts.path, extra)
 
 
-def _stamp(now: datetime) -> str:
+def timestamp(now: datetime) -> str:
     return now.astimezone(UTC).isoformat(timespec="seconds")
 
 
@@ -184,7 +184,7 @@ def _sync_series(conn: Connection, product: AtlasProduct, stamp: str) -> bool:
 def sync_products(conn: Connection, products: Sequence[AtlasProduct], now: datetime) -> SyncResult:
     """A name given by the file wins; one the base got elsewhere (Wikidata) is kept while the CAS number is."""
     added = updated = unchanged = 0
-    stamp = _stamp(now)
+    stamp = timestamp(now)
     for product in products:
         old = conn.execute("SELECT * FROM atlas_products WHERE key = ?", (product.key,)).fetchone()
         holder = conn.execute("SELECT key FROM atlas_products WHERE cas = ? AND key <> ?",
@@ -273,13 +273,13 @@ def batch_for(conn: Connection, *, kind: str, origin: str, product_key: str | No
         if sites < atlas_config()["batch_max_sites"]:
             return int(row[0])
     return _insert(conn, "atlas_batches", {"kind": kind, "origin": origin, "product_key": product_key, "zone": zone,
-                                           "report_sha256": report_sha256, "recorded_at": _stamp(now)})
+                                           "report_sha256": report_sha256, "recorded_at": timestamp(now)})
 
 
 def add_site(conn: Connection, site: SiteIn, source_ids: list[int], batch_id: int, now: datetime) -> int:
     if not source_ids:
         raise ValueError("Site sans source : il n'entre pas dans la carte.")
-    stamp = _stamp(now)
+    stamp = timestamp(now)
     site_id = _insert(conn, "atlas_sites", {**asdict(site), "batch_id": batch_id, "recorded_at": stamp})
     for source_id in dict.fromkeys(source_ids):
         _insert(conn, "atlas_site_sources", {"site_id": site_id, "source_id": source_id, "recorded_at": stamp})
@@ -288,7 +288,7 @@ def add_site(conn: Connection, site: SiteIn, source_ids: list[int], batch_id: in
 
 def add_capacity(conn: Connection, cap: CapacityIn, batch_id: int, now: datetime) -> int:
     _require_source(cap.source_id)
-    return _insert(conn, "atlas_capacities", {**asdict(cap), "batch_id": batch_id, "recorded_at": _stamp(now)})
+    return _insert(conn, "atlas_capacities", {**asdict(cap), "batch_id": batch_id, "recorded_at": timestamp(now)})
 
 
 def add_world_total(conn: Connection, product_key: str, year: int, value: float, unit: str, form: str, basis: str,
@@ -301,4 +301,4 @@ def add_world_total(conn: Connection, product_key: str, year: int, value: float,
 
 def add_line(conn: Connection, line: LineIn, batch_id: int, now: datetime) -> int:
     _require_source(line.source_id)
-    return _insert(conn, "atlas_lines", {**asdict(line), "batch_id": batch_id, "recorded_at": _stamp(now)})
+    return _insert(conn, "atlas_lines", {**asdict(line), "batch_id": batch_id, "recorded_at": timestamp(now)})

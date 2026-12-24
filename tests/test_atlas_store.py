@@ -309,7 +309,7 @@ def test_only_sync_products_creates_the_map_base(commands: Settings) -> None:
 
 def test_map_commands_never_open_the_app_base(commands: Settings) -> None:
     def run_all() -> None:
-        for command in ("sync-products", "status", "export"):
+        for command in ("sync-products", "status", "export", "check-series"):
             cli.main(["atlas", command])
 
     run_all()
