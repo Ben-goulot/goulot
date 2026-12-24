@@ -44,14 +44,6 @@ class SyncResult:
     missing: tuple[str, ...] = ()  # keys of the base that are no longer in the list: kept, never deleted
 
 
-@dataclass(frozen=True)
-class ImportReport:
-    added: int
-    updated: int
-    rejected: int
-    errors: list[str]
-
-
 @dataclass(frozen=True, kw_only=True)
 class SiteIn:
     kind: str
@@ -121,6 +113,12 @@ def open_db(settings: Settings, *, create: bool = False) -> Database:
 def atlas_config() -> dict[str, Any]:
     data: dict[str, Any] = yaml.safe_load((CONFIG_DIR / "atlas.yaml").read_text(encoding="utf-8"))
     return data
+
+
+def map_source(source_id: str) -> dict[str, Any]:
+    """The entry of that site in config/atlas.yaml."""
+    sources: dict[str, dict[str, Any]] = {source["id"]: source for source in atlas_config()["sources"]}
+    return sources[source_id]
 
 
 def map_allowlist() -> Allowlist:

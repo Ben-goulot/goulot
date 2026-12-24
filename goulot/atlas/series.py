@@ -17,6 +17,7 @@ import httpx2
 
 from goulot.atlas.products import SeriesSpec
 from goulot.atlas.store import timestamp
+from goulot.atlas.text import count, one_line
 from goulot.db.connection import Database
 from goulot.net.client import fetch
 from goulot.prices import czce, exchange_files, nbs, shfe, sources
@@ -116,14 +117,10 @@ def _span(days: Iterable[date]) -> _Seen:
     return _Seen(first=min(found), last=max(found)) if found else _Seen(NO_DATA)
 
 
-def _printable(text: str) -> str:
-    return "".join(c for c in text if c.isprintable())[:WORDING_CHARS]
-
-
 def _failed(ctx: _Context, what: str, exc: Exception) -> _Seen:
     """Said on the screen with the class of the exception, never its text: it may carry a key or the source's words."""
     status = status_of(exc)
-    ctx.progress(f"{_printable(what)} : {status} ({type(exc).__name__}).")
+    ctx.progress(f"{one_line(what, WORDING_CHARS)} : {status} ({type(exc).__name__}).")
     return _Seen(status)
 
 
@@ -162,7 +159,8 @@ def _census(ctx: _Context, rows: list[_Row]) -> dict[_Row, _Seen]:
         codes = info.get("codes", [])
         if codes and not info.get("named"):
             for code, label in zip(codes, info["labels"], strict=True):
-                ctx.progress(f"  {_printable(code)} · {_printable(label)}")  # shown, never stored
+                # Shown, never stored.
+                ctx.progress(f"  {one_line(code, WORDING_CHARS)} · {one_line(label, WORDING_CHARS)}")
             if not (len(row.series) == 10 and row.series.isdigit()):  # ten digits: the code was chosen by hand
                 # The average of several goods is the price of none; a single line may still be another good.
                 return _Seen(SEVERAL_GOODS if len(codes) > 1 else UNCHECKED_WORDING)
@@ -418,11 +416,11 @@ def check_series(db: Database, http: httpx2.Client, secret: SecretGetter, now: d
     for source in sorted({row.source for row in rows}, key=lambda s: (s == PROXY, s)):
         group = [row for row in rows if row.source == source]
         label, reader = READERS.get(source, ("indices calculés", None))
-        count = f"{len(group)} série{'s' if len(group) > 1 else ''}"
+        how_many = count(len(group), "série")
         if reader is None and source != PROXY:
-            progress(f"Pas encore lisible : {NOT_READ_YET.get(source, _printable(source))} ({count}).")
+            progress(f"Pas encore lisible : {NOT_READ_YET.get(source, one_line(source, WORDING_CHARS))} ({how_many}).")
         else:
-            progress(f"Lecture : {label} ({count})…")
+            progress(f"Lecture : {label} ({how_many})…")
         if source == PROXY:
             seen = {row: _proxy(row, done, products) for row in group}
         elif reader is None:

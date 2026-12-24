@@ -22,8 +22,9 @@ from goulot.atlas.registries.us_epa import fetch_facility, fetch_tri_producers, 
 from goulot.cli import atlas as atlas_cli
 from goulot.cli import main as cli
 from goulot.db.connection import Database
+from goulot.net.transport import OutboundBlocked, ResponseTooLarge
 from goulot.settings import Settings
-from tests.atlas_helpers import FIXTURE, NOW, add_test_site, atlas_db, fixture_products
+from tests.atlas_helpers import FIXTURE, NOW, add_test_capacity, add_test_site, atlas_db, fixture_products
 from tests.test_prices import client
 
 EPA = Path(__file__).parent / "fixtures" / "atlas" / "epa"
@@ -38,6 +39,7 @@ LATER = NOW + timedelta(days=3)
 @pytest.fixture(autouse=True)
 def no_pause(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(us_epa, "PAUSE_S", 0.0)
+    monkeypatch.setattr(us_epa, "RETRY_WAIT_S", 0.0)
 
 
 def form(facility: str = ONE, doc: str | None = None, **columns: Any) -> dict[str, Any]:
@@ -116,6 +118,18 @@ def dump(db: Database) -> str:
         return "\n".join(conn.iterdump())
 
 
+def links(db: Database, site_id: int) -> list[tuple[str, str]]:
+    """(address, day of reading) of the sources of a site."""
+    with db.connect() as conn:
+        found = conn.execute("SELECT s.url, s.read_on FROM atlas_site_sources l JOIN atlas_sources s "
+                             "ON s.id = l.source_id WHERE l.site_id = ? AND l.field = '' ORDER BY s.id", (site_id,))
+        return [(r["url"], r["read_on"]) for r in found]
+
+
+def record_url(facility: str = ONE) -> str:
+    return f"https://data.epa.gov/efservice/tri_facility/tri_facility_id/{facility}/JSON"
+
+
 def content(db: Database) -> list[str]:
     return [line for line in dump(db).splitlines() if line.startswith("INSERT")]
 
@@ -143,8 +157,7 @@ def test_tri_producer_becomes_site_with_epa_source(tmp_path: Path) -> None:
         "registry", "registry", "methanol", "americas", None)
     sources = {r["id"]: r for r in rows(db, "SELECT * FROM atlas_sources")}
     [link] = rows(db, "SELECT * FROM atlas_site_sources")
-    record_url = f"https://data.epa.gov/efservice/tri_facility/tri_facility_id/{ONE}/JSON"
-    assert sources[link["source_id"]]["url"] == record_url
+    assert sources[link["source_id"]]["url"] == record_url()
     assert sources[capacity["source_id"]]["url"] == (
         "https://data.epa.gov/dmapservice/tri.tri_reporting_form/tri_chem_id/equals/0000001/and/reporting_year/"
         "equals/2025/join/tri.tri_chem_activity/1:300/json")
@@ -293,8 +306,11 @@ def test_empty_registry_answer_keeps_previous_sites_and_reports_error(tmp_path: 
     assert report == ImportReport(errors=report.errors)  # never "zero sites": nothing is counted as gone
     [error] = report.errors
     assert error.startswith("Méthanol : ") and "aucune déclaration" in error
-    assert len(empty.paths("tri_chem_id")) == 3
+    assert len(empty.paths("tri_chem_id")) == 1  # the year the base already holds: no older one is asked
     assert content(db) == before
+    never = Epa({})
+    [error] = run(base(tmp_path / "never"), never).errors
+    assert "aucune déclaration pour les années 2023 à 2025" in error and len(never.paths("tri_chem_id")) == 3
 
 
 def test_second_page_is_read_and_overlap_is_said(tmp_path: Path) -> None:
@@ -309,7 +325,7 @@ def test_second_page_is_read_and_overlap_is_said(tmp_path: Path) -> None:
     overlap = Epa({(METHANOL, YEAR): [*users, users[0], form()]})
     report = run(base(tmp_path / "overlap"), overlap, lines=lines)
     assert report.created == 1
-    assert report.errors == ("Méthanol : liste peut-être incomplète (des pages du registre se recouvrent).",)
+    assert report.errors == ("Méthanol : liste peut-être incomplète (des pages du registre se recouvrent ou manquent).",)
     assert any("301 déclarations" in line for line in lines)
     assert fetch_tri_producers(client(overlap), METHANOL, YEAR).incomplete
     endless = Epa({(METHANOL, YEAR): [form(doc=f"d{i}", produce="0") for i in range(6001)]})
@@ -345,13 +361,6 @@ def test_one_product_in_error_leaves_the_others_imported(tmp_path: Path) -> None
     assert report.created == 1 and [c["product_key"] for c in capacities(db)] == ["ammonia"]
     [error] = report.errors
     assert error.startswith("Méthanol : ") and "ConnectError" in error and "CANARY" not in error
-    # a facility record that cannot be read stops its product whole: nothing half written
-    epa.broken = {f"tri_facility_id/{TWO}": httpx2.Response(503)}
-    epa.forms[(AMMONIA, YEAR)] = [form(), form(TWO)]
-    fresh = base(tmp_path / "half", methanol=METHANOL, ammonia=AMMONIA)
-    report = run(fresh, epa)
-    assert [c["product_key"] for c in capacities(fresh)] == ["methanol"]
-    assert any(e.startswith("Ammoniac : ") and "HTTP 503" in e for e in report.errors)
 
 
 def test_facility_unknown_to_the_registry_is_rejected(tmp_path: Path) -> None:
@@ -420,6 +429,7 @@ def test_known_site_only_has_its_empty_fields_filled(tmp_path: Path) -> None:
     assert (site["city"], site["province"], site["lat"], site["lon"], site["precision"]) == (
         "Port Example", "TX", 29.25, -95.21, "exact")
     assert json.loads(site["registry_ids_json"]) == {"tri": ONE, "frs": "110000000001"}
+    assert (record_url(), "2026-12-23") in links(db, site["id"])
 
 
 def test_facility_gone_from_the_registry_is_counted_not_changed(tmp_path: Path) -> None:
@@ -445,6 +455,7 @@ def test_merged_site_receives_nothing_the_kept_one_does(tmp_path: Path) -> None:
     assert sites(db)[0] == merged and len(sites(db)) == 2
     assert [(c["site_id"], c["product_key"]) for c in capacities(db)] == [(kept, "methanol"), (kept, "ammonia")]
     assert json.loads(sites(db)[1]["registry_ids_json"])["tri"] == ONE
+    assert (record_url(), "2026-12-26") in links(db, kept)
 
 
 # --- the command and the formats ---------------------------------------------------------------------------
@@ -465,7 +476,7 @@ def test_command_says_what_it_does(settings: Settings, monkeypatch: pytest.Monke
     out = capsys.readouterr().out
     assert "cinq minutes" in out
     assert re.search(r"Méthanol : 1 déclaration, 1 usine qui en fabrique \(20\d\d\)", out)
-    assert "Sites : 1 créé, 0 complété, 0 inchangé, 0 plus déclaré" in out
+    assert "Sites : 1 créé, 0 complété, 0 inchangé, 0 qui ne déclare plus son produit" in out
     with pytest.raises(SystemExit):
         cli.main(["atlas", "registries"])
 
@@ -483,3 +494,195 @@ def test_only_known_registry_keys_enter_the_formats(tmp_path: Path) -> None:
         conn.execute("UPDATE atlas_sites SET registry_ids_json = '{\"other\": \"1\"}'")
         with pytest.raises(ValueError, match="hors format"):
             atlas_export.export(conn, tmp_path / "out", NOW)
+
+
+# --- every value keeps its source ----------------------------------------------------------------------------
+def test_completing_a_known_site_links_the_registry_record(tmp_path: Path) -> None:
+    db = base(tmp_path)
+    nowhere = {"pref_latitude": None, "pref_longitude": None, "fac_latitude": None, "fac_longitude": None}
+    run(db, one_plant(**nowhere))
+    [site] = sites(db)
+    first = links(db, site["id"])
+    assert run(db, one_plant(**nowhere), now=LATER) == ImportReport(unchanged=1)
+    assert links(db, site["id"]) == first  # nothing changed, nothing linked
+    assert run(db, one_plant(), now=NOW + timedelta(days=90)) == ImportReport(completed=1)
+    assert sites(db)[0]["lat"] == 29.25
+    assert links(db, site["id"]) == [*first, (record_url(), "2027-03-23")]
+    merged = base(tmp_path / "merged")
+    with merged.transaction() as conn:
+        kept = add_test_site(conn, name="Kept", country="US")
+        twin = add_test_site(conn, name="Twin", country="US")
+        conn.execute("UPDATE atlas_sites SET registry_ids_json = ?, merged_into = ? WHERE id = ?",
+                     (json.dumps({"tri": ONE}), kept, twin))
+    run(merged, one_plant())
+    assert (record_url(), "2026-12-23") in links(merged, kept)
+    assert links(merged, twin) == [("https://www.epa.gov/x", "2026-12-23")]
+
+
+# --- a registry that does not answer ---------------------------------------------------------------------------
+class Flaky:
+    """An `Epa` whose chosen addresses fail, always or the first times only."""
+
+    def __init__(self, epa: Epa, part: str, failure: type[Exception] | int, times: int = 1_000_000) -> None:
+        self.epa, self.part, self.failure, self.times = epa, part, failure, times
+        self.asked: list[str] = []
+
+    def __call__(self, request: httpx2.Request) -> httpx2.Response:
+        self.asked.append(request.url.path)
+        if self.part in request.url.path and self.times > 0:
+            self.times -= 1
+            if isinstance(self.failure, int):
+                return httpx2.Response(self.failure)
+            raise self.failure("CANARY")
+        return self.epa(request)
+
+
+@pytest.mark.parametrize("failure", [httpx2.ReadTimeout, httpx2.ConnectError, 429, 503])
+def test_second_try_after_a_timeout(tmp_path: Path, failure: type[Exception] | int,
+                                    monkeypatch: pytest.MonkeyPatch) -> None:
+    waits: list[float] = []
+    monkeypatch.setattr(us_epa, "RETRY_WAIT_S", 5.0)
+    monkeypatch.setattr(us_epa.time, "sleep", waits.append)
+    for name, part in (("forms", "tri_chem_id"), ("record", "tri_facility_id")):
+        flaky = Flaky(one_plant(), part, failure, times=1)
+        db = base(tmp_path / name)
+        assert import_us(db, client(flaky), NOW) == ImportReport(created=1, capacities=1)
+        assert len([p for p in flaky.asked if part in p]) == 2
+    assert waits.count(5.0) == 2
+
+
+@pytest.mark.parametrize("failure", [404, 403, OutboundBlocked, ResponseTooLarge])
+def test_no_second_try_for_a_refusal(tmp_path: Path, failure: type[Exception] | int) -> None:
+    flaky = Flaky(one_plant(), "tri_facility_id", failure)
+    report = import_us(base(tmp_path), client(flaky), NOW)
+    assert (report.created, report.rejected) == (0, 1)
+    assert len([p for p in flaky.asked if "tri_facility_id" in p]) == 1
+
+
+def test_one_unanswered_record_is_left_aside_alone(tmp_path: Path) -> None:
+    db = base(tmp_path, methanol=METHANOL, ammonia=AMMONIA)
+    both = [form(), form(TWO)]
+    flaky = Flaky(Epa({(METHANOL, YEAR): both, (AMMONIA, YEAR): both}, [record(), record(TWO)]),
+                  f"tri_facility_id/{TWO}", 503)
+    report = import_us(db, client(flaky), NOW)
+    assert (report.created, report.capacities, report.rejected) == (1, 2, 1)
+    assert [e.split(" : ")[0] for e in report.errors] == ["Méthanol", "Ammoniac"]
+    assert all(TWO in e and "HTTP 503" in e and e.endswith("usine laissée de côté.") for e in report.errors)
+    assert len([p for p in flaky.asked if TWO in p]) == 2  # one try and its second, once a run
+
+
+def test_three_failures_in_a_row_stop_the_import(tmp_path: Path) -> None:
+    stop = "Le registre américain ne répond plus : relancez la commande plus tard."
+    three, crude = "00000EXMPL00003", "0000003"
+    plants = [form(), form(TWO), form(three)]
+    fourth = "00000EXMPL00004"
+    epa = Epa({(crude, YEAR): [form(fourth)], (METHANOL, YEAR): plants, (AMMONIA, YEAR): plants},
+              [record(fourth)])
+    db = base(tmp_path, crude_oil=crude, methanol=METHANOL, ammonia=AMMONIA)  # in this order of priority
+    flaky = Flaky(epa, "tri_facility_id", 503, times=0)
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        if f"/{METHANOL}/" in request.url.path:
+            flaky.times = 1_000_000  # the registry falls silent after the first product
+        return flaky(request)
+
+    lines: list[str] = []
+    report = import_us(db, client(handler), NOW, lines.append)
+    assert report.errors[-1] == stop and lines[-1] == stop
+    assert report.created == 1 and [c["product_key"] for c in capacities(db)] == ["crude_oil"]
+    assert len(flaky.asked) == 2 + 1 + 3 * 2 and not any(AMMONIA in p for p in flaky.asked)
+    silent = Flaky(Epa(), "tri_chem_id", httpx2.ConnectError)
+    report = import_us(base(tmp_path / "silent", crude_oil=crude, methanol=METHANOL, ammonia=AMMONIA),
+                       client(silent), NOW)
+    assert report.errors[-1] == stop and len(report.errors) == 3 and len(silent.asked) == 6
+    assert "CANARY" not in "".join(report.errors)
+
+
+def test_an_answer_between_failures_starts_the_count_again(tmp_path: Path) -> None:
+    plants = [form(), form(TWO), form("00000EXMPL00003")]
+    epa = Epa({(METHANOL, YEAR): plants}, [record(TWO)])
+    epa.broken = {f"tri_facility_id/{ONE}": httpx2.Response(503),
+                  "tri_facility_id/00000EXMPL00003": httpx2.Response(503)}
+    epa.facilities["00000EXMPL00004"] = record("00000EXMPL00004")
+    epa.forms[(METHANOL, YEAR)].append(form("00000EXMPL00004"))
+    report = run(base(tmp_path), epa)
+    assert (report.created, report.rejected) == (2, 2) and "ne répond plus" not in "".join(report.errors)
+
+
+def test_missing_page_after_a_full_one_ends_the_list(tmp_path: Path) -> None:
+    users = [form(TWO, doc=f"user-{i}", produce="0") for i in range(299)]
+    flaky = Flaky(Epa({(METHANOL, YEAR): [*users, form()]}), "301:600", 404)
+    report = import_us(base(tmp_path), client(flaky), NOW)
+    assert report.created == 1
+    [error] = report.errors
+    assert error.startswith("Méthanol : liste peut-être incomplète")
+    first = Flaky(Epa({(METHANOL, YEAR - 1): [form()]}), f"equals/{YEAR}/", 404)  # first page: an empty year
+    answer = fetch_tri_producers(client(first), METHANOL, YEAR)
+    assert (answer.forms, answer.incomplete) == (0, False)
+    assert import_us(base(tmp_path / "first"), client(first), NOW) == ImportReport(created=1, capacities=1)
+
+
+# --- what the base already holds -----------------------------------------------------------------------------
+def test_year_already_read_is_never_replaced_by_an_older_one(tmp_path: Path) -> None:
+    db = base(tmp_path)
+    run(db, one_plant())
+    before = content(db)
+    older = Epa({(METHANOL, YEAR - 1): [form(TWO)]}, [record(TWO)])
+    report = run(db, older, now=LATER)
+    [error] = report.errors
+    assert error.startswith(f"Méthanol : aucune déclaration pour {YEAR}, année déjà lue")
+    assert report == ImportReport(errors=report.errors) and content(db) == before
+    assert len(older.paths("tri_chem_id")) == 1
+
+
+def test_planned_row_hides_neither_the_plant_nor_the_newer_year(tmp_path: Path) -> None:
+    db = base(tmp_path)
+    with db.transaction() as conn:
+        site_id = add_test_site(conn, name="Known", country="US")
+        conn.execute("UPDATE atlas_sites SET registry_ids_json = ? WHERE id = ?", (json.dumps({"tri": ONE}), site_id))
+        add_test_capacity(conn, site_id, 5, "kt/y", year=2030, basis="planned")
+    assert run(db, one_plant()) == ImportReport(completed=1, capacities=1)
+    assert [(c["basis"], c["year"]) for c in capacities(db)] == [("planned", 2030), ("capacity", YEAR)]
+    with db.transaction() as conn:
+        add_test_capacity(conn, site_id, 7, "kt/y", year=2031)  # another source's year says nothing of the registry's
+    next_year = Epa({(METHANOL, YEAR + 1): [form()]})
+    assert run(db, next_year, now=datetime(2027, 11, 5, tzinfo=UTC)) == ImportReport(completed=1)
+    assert any(f"/equals/{YEAR + 1}/" in url for url, _ in links(db, site_id))
+
+
+@pytest.mark.parametrize("column", ["fac_closed_ind", "pref_latitude", "pref_accuracy", "fac_longitude",
+                                    "epa_registry_id", "standardized_parent_company", "city_name"])
+def test_record_without_a_column_is_unusable(tmp_path: Path, column: str) -> None:
+    cut = record()
+    del cut[column]
+    db = base(tmp_path)
+    report = run(db, Epa({(METHANOL, YEAR): [form()]}, [cut]))
+    assert (report.created, report.rejected) == (0, 1) and sites(db) == []
+    assert run(db, one_plant(**{column: None})) == ImportReport(created=1, capacities=1)  # null is not missing
+
+
+def test_american_samoa_lies_south_of_the_equator() -> None:
+    nowhere = {"fac_latitude": None, "fac_longitude": None}
+    for latitude in (14.3, -14.3):
+        assert placed(state_abbr="AS", pref_latitude=latitude, pref_longitude=170.7, **nowhere)[:2] == (-14.3, -170.7)
+
+
+def test_position_note_joins_the_others(tmp_path: Path) -> None:
+    other, position = {"code": "other", "detail": "x"}, {"code": "position", "detail": "old"}
+    new = {"code": "position", "detail": "19 km entre les deux positions du registre"}
+    for name, before, after in (("joins", [other], [other, new]), ("kept", [position], [position])):
+        db = base(tmp_path / name)
+        with db.transaction() as conn:
+            site_id = add_test_site(conn, name="Known", country="US")
+            conn.execute("UPDATE atlas_sites SET registry_ids_json = ?, issues_json = ? WHERE id = ?",
+                         (json.dumps({"tri": ONE}), json.dumps(before), site_id))
+        run(db, one_plant(fac_latitude=292500))
+        assert json.loads(sites(db)[0]["issues_json"]) == after
+
+
+def test_overlapping_pages_count_no_plant_as_gone(tmp_path: Path) -> None:
+    db = base(tmp_path)
+    run(db, Epa({(METHANOL, YEAR): [form(), form(TWO)]}, [record(), record(TWO)]))
+    users = [form(TWO, doc=f"user-{i}", produce="0") for i in range(299)]
+    report = run(db, Epa({(METHANOL, YEAR): [form(), *users, users[0]]}), now=LATER)
+    assert report.gone == 0 and len(report.errors) == 1

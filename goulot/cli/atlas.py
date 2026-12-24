@@ -13,6 +13,7 @@ from goulot.atlas import series as atlas_series
 from goulot.atlas import store
 from goulot.atlas.products import load_products
 from goulot.atlas.registries import us_epa
+from goulot.atlas.text import count
 from goulot.db.connection import Database
 from goulot.net.allowlist import load_allowlist
 from goulot.net.client import build_client
@@ -22,10 +23,6 @@ from goulot.settings import Settings
 # (state, label for one site, label for several)
 SITE_STATES = (("pending", "à contrôler", "à contrôler"), ("ok", "validé", "validés"),
                ("failed", "en échec", "en échec"))
-
-
-def _count(n: int, word: str) -> str:
-    return f"{n} {word}{'s' if n > 1 else ''}"
 
 
 def _require_folder(settings: Settings) -> None:
@@ -40,8 +37,8 @@ def _sync_products(settings: Settings) -> None:
     db = store.open_db(settings, create=True)
     with db.transaction() as conn:
         result = store.sync_products(conn, products, datetime.now(UTC))
-    print(f"Produits : {_count(result.added, 'ajouté')}, {_count(result.updated, 'modifié')}, "
-          f"{_count(result.unchanged, 'inchangé')}")
+    print(f"Produits : {count(result.added, 'ajouté')}, {count(result.updated, 'modifié')}, "
+          f"{count(result.unchanged, 'inchangé')}")
     if result.missing:
         print(f"Plus dans la liste, gardés dans la carte : {', '.join(result.missing)}.")
     client = build_client(load_allowlist(settings.config_dir))
@@ -71,8 +68,8 @@ def _export(settings: Settings) -> None:
     out = settings.atlas_dir / "export"
     with db.transaction() as conn:  # one state of the base for every section
         manifest = atlas_export.export(conn, out, datetime.now(UTC))
-    print(f"Carte exportée dans {out} : {_count(manifest.products, 'produit')}, {_count(manifest.sites, 'site')}, "
-          f"{_count(manifest.sources, 'source')}.")
+    print(f"Carte exportée dans {out} : {count(manifest.products, 'produit')}, {count(manifest.sites, 'site')}, "
+          f"{count(manifest.sources, 'source')}.")
 
 
 def _dates(check: atlas_series.SeriesCheck) -> str:
@@ -104,7 +101,7 @@ def _check_series(settings: Settings) -> None:
         client.close()
     readable = sum(c.status == atlas_series.OK for c in checks)
     waiting = sum(c.status in (atlas_series.NOT_WIRED, atlas_series.FORMAT) for c in checks)
-    print(f"\nSéries : {_count(readable, 'lisible')}, {waiting} à brancher, "
+    print(f"\nSéries : {count(readable, 'lisible')}, {waiting} à brancher, "
           f"{len(checks) - readable - waiting} sans donnée.")
     for key, product_names in names.items():
         mine = sorted((c for c in checks if c.product_key == key), key=lambda c: (c.rank, c.source, c.series))
@@ -124,8 +121,9 @@ def _registries(settings: Settings) -> None:
         report = us_epa.import_us(db, client, datetime.now(UTC), lambda line: print(line, flush=True))
     finally:
         client.close()
-    print(f"\nSites : {_count(report.created, 'créé')}, {_count(report.completed, 'complété')}, "
-          f"{_count(report.unchanged, 'inchangé')}, {_count(report.gone, 'plus déclaré')}.")
+    gone = "qui ne déclarent plus leur produit" if report.gone > 1 else "qui ne déclare plus son produit"
+    print(f"\nSites : {count(report.created, 'créé')}, {count(report.completed, 'complété')}, "
+          f"{count(report.unchanged, 'inchangé')}, {report.gone} {gone}.")
     if report.errors:
         print("Erreurs :")
         for error in report.errors:

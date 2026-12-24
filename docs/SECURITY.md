@@ -104,7 +104,7 @@ Fonctionnement : `docs/SPEC.md`, section 11. Contrôles obligatoires :
 
 ### Réseau sortant
 
-- Liste blanche : domaines de `config/sources.yaml`, plus `api.anthropic.com`, `api.telegram.org`, le serveur SMTP choisi, `api.github.com`, `github.com` et l'hôte des fichiers de release de GitHub (pour l'updater), et `tiles.openfreemap.org` (pour le navigateur uniquement).
+- Liste blanche : domaines de `config/sources.yaml`, plus `api.anthropic.com`, `api.telegram.org`, le serveur SMTP choisi, `api.github.com`, `github.com` et l'hôte des fichiers de release de GitHub (pour l'updater), et `tiles.openfreemap.org` (pour le navigateur uniquement). Les imports de la carte mondiale ont leur propre liste (`sources` de `config/atlas.yaml`), ouverte à leurs seules commandes, qui n'ajoute rien à celle de la veille.
 - Le SDK Anthropic reçoit un client `httpx` construit sur le même transport à liste blanche (`http_client=`). Aucune bibliothèque qui fait ses propres appels réseau (comme `yfinance` ou `akshare`) : les sources de prix sont appelées directement par le client maison.
 - Tout nouveau domaine, par exemple le flux d'un producteur proposé à la reconstruction, n'entre dans la liste qu'après accord de l'utilisateur dans Réglages > Sources.
 - Deux exceptions : l'envoi des e-mails d'alerte (SMTP en TLS vers le serveur choisi, avec les mêmes contrôles DNS et d'adresses privées), et `uv sync --locked --no-build` de l'updater vers PyPI, limité aux wheels dont l'empreinte figure dans le `uv.lock` signé.
