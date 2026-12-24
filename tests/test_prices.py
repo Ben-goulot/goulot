@@ -274,6 +274,28 @@ def test_market_context_reaches_the_analysis_and_outcomes(ctx: AppContext) -> No
     assert json.dumps(outcome)
 
 
+def test_eia_is_asked_under_the_http_library_s_name() -> None:
+    """Its firewall refuses requests signed with the app's name, once the key is accepted (24 December 2026)."""
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        if "Goulot" in request.headers["user-agent"]:
+            return httpx2.Response(403, text="<HTML><HEAD><TITLE>Access Denied</TITLE></HEAD></HTML>")
+        return httpx2.Response(200, json={"response": {"data": [{"period": "2026-12-21", "value": "62.1"}]}})
+
+    seen: list[httpx2.Request] = []
+    assert sources.eia(client(handler, seen), "e" * 20, "RBRTE", date(2026, 12, 1)) == [(date(2026, 12, 21), 62.1)]
+    assert [r.headers["user-agent"] for r in seen] == [f"python-httpx2/{httpx2.__version__}"]
+
+
+def test_a_refused_key_is_told_from_a_refused_request() -> None:
+    def said(text: str) -> str:
+        return collect.status_of(sources.PriceSourceError(text))
+
+    assert said("HTTP 403 : API_KEY_INVALID : An invalid api_key was supplied.") == "clé refusée (« ./bin/goulot setup »)"
+    assert said("HTTP 401 : API_KEY_DISABLED") == "clé refusée (« ./bin/goulot setup »)"
+    assert said("HTTP 403 : Access Denied") == "refus du service (HTTP 403)"
+    assert said("HTTP 500 : API_KEY_INVALID") == "refus du service (HTTP 500)"
+
+
 def test_eia_history_is_read_page_by_page() -> None:
     """The EIA API returns 5,000 rows at most per request: Brent since 1987 takes several pages."""
     days = business_days(date(1987, 5, 20), 6200)

@@ -102,3 +102,21 @@ def test_setup_tests_a_price_key_and_never_prints_it(monkeypatch: pytest.MonkeyP
     out = capsys.readouterr().out
     assert "clé refusée ou inactive" in out and "API_KEY_INVALID" in out and "40 caractères" in out
     assert key not in out and get_secret("eia") == key  # kept, so that the user can fix it by typing it again
+
+
+def test_setup_does_not_blame_the_key_for_a_refused_request(monkeypatch: pytest.MonkeyPatch,
+                                                            capsys: pytest.CaptureFixture[str]) -> None:
+    """The EIA's firewall may refuse a request whose key its gateway has accepted."""
+    import httpx2
+
+    from goulot.net.allowlist import Allowlist
+    from goulot.net.client import build_client
+    from goulot.settings import Settings
+
+    page = "<HTML><HEAD><TITLE>Access Denied</TITLE></HEAD></HTML>"
+    refusing = build_client(Allowlist(set()), transport=httpx2.MockTransport(lambda r: httpx2.Response(403, text=page)))
+    monkeypatch.setattr("goulot.net.client.build_client", lambda *_, **__: refusing)
+    monkeypatch.setattr("goulot.net.allowlist.load_allowlist", lambda *_: Allowlist(set()))
+    cli._test_price_key(Settings(), "eia", "FAKE" + "k" * 36)
+    out = capsys.readouterr().out
+    assert "la clé n'est pas en cause" in out and "Access Denied" in out and "refusée ou inactive" not in out

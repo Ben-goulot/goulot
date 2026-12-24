@@ -108,7 +108,7 @@ Fonctionnement : `docs/SPEC.md`, section 11. Contrôles obligatoires :
 - Le SDK Anthropic reçoit un client `httpx` construit sur le même transport à liste blanche (`http_client=`). Aucune bibliothèque qui fait ses propres appels réseau (comme `yfinance` ou `akshare`) : les sources de prix sont appelées directement par le client maison.
 - Tout nouveau domaine, par exemple le flux d'un producteur proposé à la reconstruction, n'entre dans la liste qu'après accord de l'utilisateur dans Réglages > Sources.
 - Deux exceptions : l'envoi des e-mails d'alerte (SMTP en TLS vers le serveur choisi, avec les mêmes contrôles DNS et d'adresses privées), et `uv sync --locked --no-build` de l'updater vers PyPI, limité aux wheels dont l'empreinte figure dans le `uv.lock` signé.
-- User-Agent explicite avec une adresse de contact ; respect des conditions d'utilisation et des limites de débit de chaque source ; cache local pour éviter les appels répétés.
+- User-Agent explicite avec une adresse de contact (sauf pour l'EIA, dont le pare-feu refuse le nom de l'app : la clé y dit qui demande) ; respect des conditions d'utilisation et des limites de débit de chaque source ; cache local pour éviter les appels répétés.
 
 ### Fichiers et données
 

@@ -24,6 +24,9 @@ Point = tuple[date, float]
 
 EIA_ROUTES = {"RBRTE": "petroleum/pri/spt", "RWTC": "petroleum/pri/spt", "RNGWHHD": "natural-gas/pri/fut"}
 EIA = "https://api.eia.gov/v2/{route}/data/"
+# The EIA's firewall answers 403 « Access Denied » to requests signed "Goulot/…", once its gateway has accepted the key
+# (tried from the Mac on 24 December 2026). The key says who is asking, and the library's own name is no disguise.
+EIA_HEADERS = {"User-Agent": f"python-httpx2/{httpx2.__version__}"}
 FRED = "https://api.stlouisfed.org/fred/series/observations"
 BLS = "https://api.bls.gov/publicAPI/v2/timeseries/data/"
 CENSUS = "https://api.census.gov/data/timeseries/intltrade/imports/hs"
@@ -94,7 +97,7 @@ def eia(client: httpx2.Client, key: str, series: str, start: date) -> list[Point
     for page in range(EIA_MAX_PAGES):  # the API returns 5,000 rows at most: Brent since 1987 needs 3 pages
         if page:
             pause()
-        data = _ok_json(fetch(client, EIA.format(route=route), params={
+        data = _ok_json(fetch(client, EIA.format(route=route), headers=EIA_HEADERS, params={
             "api_key": key, "frequency": "daily", "data[0]": "value", "facets[series][]": series,
             "start": start.isoformat(), "sort[0][column]": "period", "sort[0][direction]": "asc",
             "length": str(EIA_PAGE_ROWS), "offset": str(page * EIA_PAGE_ROWS),

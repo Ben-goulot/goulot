@@ -197,8 +197,12 @@ def _test_price_key(settings: Settings, name: str, key: str) -> None:
             sources.census_unit_prices(client, key, "811292", date(date.today().year - 1, 1, 1))
         print(f"  Test : clé acceptée par l'API {PRICE_KEY_TESTS[name]} ({len(key)} caractères).")
     except sources.PriceSourceError as exc:
-        print(f"  Test : clé refusée ou inactive ({exc}). Longueur saisie : {len(key)} caractères. Vérifiez le "
-              "lien d'activation de l'e-mail, puis relancez « ./bin/goulot setup » et collez-la de nouveau.")
+        if name == "eia" and "API_KEY_" not in str(exc):  # how its gateway names a key it refuses
+            print(f"  Test impossible pour l'instant : l'EIA n'a pas servi la demande ({exc}), mais la clé n'est pas "
+                  "en cause ; elle est enregistrée.")
+        else:
+            print(f"  Test : clé refusée ou inactive ({exc}). Longueur saisie : {len(key)} caractères. Vérifiez le "
+                  "lien d'activation de l'e-mail, puis relancez « ./bin/goulot setup » et collez-la de nouveau.")
     except httpx2.HTTPError as exc:
         print(f"  Test impossible pour l'instant ({type(exc).__name__}) ; la clé est enregistrée.")
     finally:

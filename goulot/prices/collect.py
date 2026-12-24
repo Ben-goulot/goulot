@@ -115,6 +115,8 @@ def status_of(exc: Exception) -> str:
         text = str(exc)
         if text == "missing key":
             return "clé absente (« ./bin/goulot setup »)"
+        if re.match(r"HTTP 40[13] : API_KEY_", text):  # how the EIA's gateway names a key it refuses
+            return "clé refusée (« ./bin/goulot setup »)"
         if text.startswith("HTTP "):
             return f"refus du service ({text.split(' ')[0]} {text.split(' ')[1][:3]})"
         if text in ("invalid JSON", "unexpected columns", "ambiguous JSON-stat dimensions", "no chart result"):
