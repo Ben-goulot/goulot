@@ -437,8 +437,8 @@ def capacities(db: Database) -> list[dict[str, Any]]:
 
 def test_lines_of_one_site_are_added(settings: Settings) -> None:
     db = prepare(settings)
-    report_ = import_(db, output(site(capacities=[cap(300, process="gaz"),
-                                                  cap(0.4, "Mt/y", process="charbon", refs=["src2"])])))
+    lines = [cap(300, process="gaz"), cap(0.4, "Mt/y", process="charbon", refs=["src2"])]
+    report_ = import_(db, output(site(operator="Lantern Works", capacities=lines)))  # example.org is no own domain
     [row] = capacities(db)
     assert (row["value"], row["unit"], row["process"], report_.capacities) == (700, "kt/y", "gaz ; charbon", 1)
     assert row["confidence"] == "low"

@@ -532,7 +532,7 @@ def test_command_confirms_the_sites_of_the_country(settings: Settings, monkeypat
         cli.main(["atlas", "registries", "--country", "ca"])
     db = store.open_db(settings, create=True)
     cli.main(["atlas", "registries", "--country", "ca"])
-    last = capsys.readouterr().out.strip().splitlines()[-1]
+    last = next(line for line in capsys.readouterr().out.splitlines() if line.startswith("Canada"))
     assert last.startswith("Canada : 7 installations retenues sur 13 ; aucun site") and "prête" in last
     assert last.endswith("2 lignes illisibles.")
     with db.transaction() as conn:
@@ -541,7 +541,7 @@ def test_command_confirms_the_sites_of_the_country(settings: Settings, monkeypat
         add_test_site(conn, name="Unknown", operator="Nobody Known", country="CA", lat=46.3, lon=-72.5)
         add_test_site(conn, name="Elsewhere", operator="Borealis Example", country="US", lat=46.3, lon=-72.5)
     cli.main(["atlas", "registries", "--country", "ca"])
-    last = capsys.readouterr().out.strip().splitlines()[-1]
+    last = next(line for line in capsys.readouterr().out.splitlines() if line.startswith("Canada"))
     assert last == ("Canada : 7 installations retenues sur 13 ; 2 sites confirmés, 1 position précisée ; "
                     "2 lignes illisibles.")
     assert json.loads(rows(db, "SELECT registry_ids_json FROM atlas_sites WHERE name = 'Elsewhere'")[0]

@@ -21,7 +21,7 @@ from goulot.atlas.products import AtlasProduct, load_products
 from goulot.atlas.registries import ImportReport
 from goulot.atlas.text import count, one_line
 from goulot.atlas.zones import ZONES
-from goulot.cli.atlas import _product_names, _require_folder
+from goulot.cli.atlas import _check, _product_names, _require_folder
 from goulot.db.connection import Database, utcnow
 from goulot.llm import batch
 from goulot.llm.batch import BatchBackend, BatchGone, BatchResult, MapBatchBackend
@@ -584,3 +584,4 @@ def _next(settings: Settings, wanted: int | None) -> None:
         print(f"{count(len(ready), 'rapport')} à envoyer dès que la clé sera là.")
     _update_briefs(db, settings.atlas_dir, products, today,
                    store.atlas_config()["wave_size"] if wanted is None else wanted)
+    _check(settings)

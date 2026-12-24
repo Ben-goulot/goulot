@@ -55,7 +55,7 @@ def test_every_site_of_the_test_chains_is_placed_in_its_country(cas: str) -> Non
         placed += 1
         if n["node_type"] != "chokepoint":
             found = geo.country_at(lat, lon)
-            assert found == n["country_iso2"] or geo._near(lat, lon, n["country_iso2"], None), n["name"]
+            assert found == n["country_iso2"] or geo.near_country(lat, lon, n["country_iso2"], None), n["name"]
     assert placed >= 3
 
 
@@ -79,7 +79,7 @@ def test_reference_tables() -> None:
     assert places.match_chokepoint("Port de Rotterdam") is None
     for w in places.waterways().values():
         for iso, (lat, lon) in w["points"].items():
-            assert geo.country_at(lat, lon) == iso or geo._near(lat, lon, iso, None), (w["id"], iso)
+            assert geo.country_at(lat, lon) == iso or geo.near_country(lat, lon, iso, None), (w["id"], iso)
     rhine = {"node_type": "waterway", "country_iso2": "DE", "name": "Rhin", "place": "unknown"}
     assert places.computed_position(rhine) == (50.085, 7.765, "reference")
     ring = places.circle(26.55, 56.3, 80)

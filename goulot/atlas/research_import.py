@@ -11,7 +11,7 @@ from datetime import datetime
 from sqlite3 import Connection, Row
 from typing import Any
 
-from goulot.atlas import store
+from goulot.atlas import checks, store
 from goulot.atlas.names import same_company
 from goulot.atlas.registries import ImportReport
 from goulot.atlas.registries.gazetteer import READERS, confirm_site
@@ -38,8 +38,6 @@ from goulot.collect.base import fold
 from goulot.geo import cities
 
 FAR_KM = 5
-STRONG, FAIR = 0.9, 0.7  # reliability of one source
-CONFIDENCES = ("low", "medium", "high")
 OWN_REGISTRIES = frozenset({"tri", "npri", "npi", "gem", "toxicsreleaseinventory", "nationalpollutantreleaseinventory",
                             "nationalpollutantinventory", "globalenergymonitor"})
 SHEET_TABLES = (("inputs", "atlas_inputs"), ("substitutes", "atlas_substitutes"),
@@ -161,12 +159,13 @@ class _Import:
     def source_ids(self, item: dict[str, Any]) -> list[int]:
         return [store.add_source(self.conn, s.url, s.publisher, s.read_on.isoformat()) for s in self.ranked(item)]
 
-    def confidence(self, item: dict[str, Any]) -> str:
-        found = [(store.source_reliability(s.url), store.source_publisher(s.url)) for s in self.ranked(item)]
-        fair = {publisher for reliability, publisher in found if reliability >= FAIR}
-        if any(reliability >= STRONG for reliability, _ in found) or len(fair) > 1:
-            return "high"
-        return "medium" if fair else "low"
+    def confidence(self, item: dict[str, Any], operator: str | None, group: str | None) -> str:
+        return checks.confidence([s.url for s in self.ranked(item)], operator, group)
+
+    def site_confidence(self, number: int, item: dict[str, Any]) -> str:
+        """An item of a site: its company's own domain counts for it."""
+        company = self.conn.execute("SELECT operator, group_name FROM atlas_sites WHERE id = ?", (number,)).fetchone()
+        return self.confidence(item, company["operator"], company["group_name"])
 
     # --- sites ----------------------------------------------------------------------------------------------
     def site(self, said: dict[str, Any], known: set[int]) -> None:
@@ -203,7 +202,8 @@ class _Import:
             city=one_line(said["city"] or said["city_local"], TEXT_CHARS),
             province=one_line(said["province"], TEXT_CHARS), lat=lat, lon=lon, precision=precision,
             status=status or "operating", start_year=said["start_year"], end_year=said["end_year"],
-            registry_ids_json=json.dumps(_registry_ids(said), sort_keys=True), confidence=self.confidence(said))
+            registry_ids_json=json.dumps(_registry_ids(said), sort_keys=True),
+            confidence=self.confidence(said, said["operator"], said["group"]))
         number = store.add_site(self.conn, site, self.source_ids(said), batch_id, self.now)
         if not status:
             self.note("atlas_sites", number, "status_unknown", "état non précisé par le rapport", batch_id,
@@ -303,7 +303,7 @@ class _Import:
                 for i, (cap, b) in enumerate(totals):
                     self.add_capacity(number, cap, b, lines=None if i else added)
             else:
-                confidence = min((self.confidence(c) for c, _ in lines), key=CONFIDENCES.index)
+                confidence = min((self.site_confidence(number, c) for c, _ in lines), key=checks.CONFIDENCES.index)
                 self.add_capacity(number, total, batch_id, confidence, added)
 
     def _sum(self, lines: list[dict[str, Any]]) -> dict[str, Any] | None:
@@ -351,7 +351,7 @@ class _Import:
             site_id=number, product_key=self.product["key"], value=cap["value"], value_low=cap["low"],
             value_high=cap["high"], unit=unit, form=form, year=cap["year"], basis=basis,
             process=one_line(cap["process"], TEXT_CHARS), source_id=self.source_ids(cap)[0],
-            confidence=confidence or self.confidence(cap)), batch_id, self.now)
+            confidence=confidence or self.site_confidence(number, cap)), batch_id, self.now)
         self.capacities += 1
         self.completed.add(number)
         self._note_lines(row_id, lines, batch_id)
@@ -369,7 +369,7 @@ class _Import:
         store.add_capacity(self.conn, store.CapacityIn(
             site_id=number, product_key=self.product["key"], unit=self.product["unit"],
             basis="planned" if project else "capacity", source_id=self.source_ids(said)[0],
-            confidence=self.confidence(said)), batch_id, self.now)
+            confidence=self.site_confidence(number, said)), batch_id, self.now)
         self.capacities += 1
         self.completed.add(number)
 

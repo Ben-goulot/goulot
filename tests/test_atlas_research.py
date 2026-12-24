@@ -280,7 +280,9 @@ def test_site_without_capacity_still_makes_the_product(settings: Settings) -> No
 
 def test_confidence_comes_from_the_sites_own_sources(settings: Settings) -> None:
     db = prepare(settings)
-    import_(db, output(site("Officielle"), site("Presse", refs=["src2"])))
+    # not « Example …»: the press address of the report, example.org, would then be the company's own
+    import_(db, output(site("Officielle", operator="Lantern Works"),
+                       site("Presse", operator="Lantern Works", refs=["src2"])))
     assert [r["confidence"] for r in rows(db, "SELECT confidence FROM atlas_sites ORDER BY id")] == ["high", "low"]
 
 

@@ -329,7 +329,8 @@ def correct_node(conn: sqlite3.Connection, material_id: str, node_key: str, chan
             raise ChainStateError("position invalide")
         found = geo.country_at(new["lat"], new["lon"])
         if (new["node_type"] != "chokepoint" and new["country_iso2"] != "unknown" and found is not None
-                and found != new["country_iso2"] and not geo._near(new["lat"], new["lon"], new["country_iso2"], None)):
+                and found != new["country_iso2"]
+                and not geo.near_country(new["lat"], new["lon"], new["country_iso2"], None)):
             raise ChainStateError(f"cette position est en {found}, pas en {new['country_iso2']}")
         changes["coord_source"] = "user"
     elif "lat" in changes or "lon" in changes or (

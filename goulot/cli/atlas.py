@@ -5,15 +5,17 @@ from __future__ import annotations
 
 import argparse
 import json
+import sqlite3
 import sys
 from datetime import UTC, datetime
 
+from goulot.atlas import checks, store
 from goulot.atlas import export as atlas_export
 from goulot.atlas import series as atlas_series
-from goulot.atlas import store
 from goulot.atlas.products import load_products
 from goulot.atlas.registries import gazetteer, us_epa
-from goulot.atlas.text import count
+from goulot.atlas.text import count, one_line
+from goulot.chain.geo import load_borders
 from goulot.cli import main as cli_main
 from goulot.db.connection import Database
 from goulot.net.allowlist import load_allowlist
@@ -25,6 +27,10 @@ from goulot.settings import Settings
 # (state, label for one site, label for several)
 SITE_STATES = (("pending", "à contrôler", "à contrôler"), ("ok", "validé", "validés"),
                ("failed", "en échec", "en échec"))
+# Reasons of a failure, as said to the user.
+REASONS = {"no_reliable_source": "aucune source fiable", "wrong_country": "mauvais pays",
+           "far_offshore": "trop loin en mer", "unit_unknown": "capacité sans unité comparable"}
+MAX_FAILURE_LINES = 20
 
 
 def _require_folder(settings: Settings) -> None:
@@ -163,6 +169,43 @@ def _us_registry(settings: Settings) -> None:
             print(f"  {error}")
 
 
+def _say_checks(report: checks.CheckReport, names: dict[str, str]) -> None:
+    failed = len({f.site_id for f in report.failed if f.code in checks.SITE_CODES})
+    over = len(report.over_total)
+    listed = f" ({', '.join(names.get(key, key) for key in report.over_total)})" if over else ""
+    print(f"\nContrôles : {_several(report.ok, 'site validé', 'sites validés')}, {failed} en échec, "
+          f"{_several(len(report.duplicates), 'doublon probable', 'doublons probables')}, "
+          f"{_several(over, 'produit', 'produits')} au-dessus du total mondial{listed}.")
+    if report.contradictions or report.unknown_status:
+        print(f"À revoir : {_several(report.contradictions, 'site', 'sites')} avec une contradiction, "
+              f"{_several(report.unknown_status, 'site', 'sites')} à l'état non précisé.")
+    if not report.positions_checked:
+        print("Positions non contrôlées : le fichier des frontières manque.")
+    if report.failed:
+        print("Échecs :")
+    for f in report.failed[:MAX_FAILURE_LINES]:  # sorted by reason
+        print(f"  {REASONS[f.code]} : site {f.site_id} « {one_line(f.name, 60)} » ({one_line(f.country_iso2, 2)}), "
+              f"{one_line(f.detail, 120)}")
+    if (more := len(report.failed) - MAX_FAILURE_LINES) > 0:
+        print(f"  … et {_several(more, 'autre', 'autres')}.")
+
+
+def _check(settings: Settings) -> None:
+    """The map's checks; also run at the end of the commands that bring sites in."""
+    db = store.open_db(settings)
+    try:
+        with db.transaction() as conn:
+            report = checks.run_checks(conn, load_borders(), datetime.now(UTC))
+        with db.connect() as conn:
+            names = {r["key"]: json.loads(r["names_json"]).get("fr", r["key"]) for r in
+                     conn.execute("SELECT key, names_json FROM atlas_products")}
+    except sqlite3.Error as exc:
+        print(f"La carte n'a pas pu enregistrer les contrôles ({one_line(exc, 200)}). Rien n'est perdu : relancez "
+              "`./bin/goulot atlas check`.")
+        return
+    _say_checks(report, names)
+
+
 def _registries(settings: Settings, country: str) -> None:
     """`country` is one of the parser's choices."""
     if country == "us":
@@ -173,6 +216,8 @@ def _registries(settings: Settings, country: str) -> None:
         _directory(settings, "npi", "Australie")
     else:
         print("Le portail européen est en panne : à réessayer plus tard.")
+        return
+    _check(settings)
 
 
 def _set_key(settings: Settings) -> None:
@@ -189,7 +234,7 @@ def _set_key(settings: Settings) -> None:
 
 
 ACTIONS = {"sync-products": _sync_products, "status": _status, "export": _export, "check-series": _check_series,
-           "set-key": _set_key}
+           "set-key": _set_key, "check": _check}
 
 
 def cmd_atlas(settings: Settings, args: argparse.Namespace) -> None:

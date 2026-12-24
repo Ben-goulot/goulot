@@ -23,6 +23,11 @@ def _borders(path: Path = DATA_FILE) -> list[dict[str, Any]] | None:
     return data
 
 
+def load_borders() -> list[dict[str, Any]] | None:
+    """The embedded borders; None without their file."""
+    return _borders()
+
+
 def borders_available() -> bool:
     return _borders() is not None
 
@@ -56,7 +61,7 @@ def country_at(lat: float, lon: float, borders: list[dict[str, Any]] | None = No
 NEAR_BORDER_DEG = 0.15  # about 15 km: the 1:50m borders are approximate, a site close to a border is not moved
 
 
-def _near(lat: float, lon: float, iso2: str, borders: list[dict[str, Any]] | None) -> bool:
+def near_country(lat: float, lon: float, iso2: str, borders: list[dict[str, Any]] | None) -> bool:
     d = NEAR_BORDER_DEG
     return any(country_at(lat + dy, lon + dx, borders) == iso2
                for dx in (-d, 0.0, d) for dy in (-d, 0.0, d) if dx or dy)
@@ -70,7 +75,7 @@ def check_coordinates(chain: dict[str, Any], borders: list[dict[str, Any]] | Non
         if n["lat"] is None or n["country_iso2"] == "unknown" or n["node_type"] == "chokepoint":
             continue
         found = country_at(n["lat"], n["lon"], borders)
-        if found is not None and found != n["country_iso2"] and not _near(n["lat"], n["lon"], n["country_iso2"],
+        if found is not None and found != n["country_iso2"] and not near_country(n["lat"], n["lon"], n["country_iso2"],
                                                                            borders):
             n["lat"] = n["lon"] = None
             n["confidence"] = "low"
