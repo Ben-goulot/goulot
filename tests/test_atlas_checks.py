@@ -341,6 +341,17 @@ def test_totals_compare_the_same_basis_and_form(tmp_path: Path) -> None:
     assert run(db).over_total == ("ammonia",)
 
 
+def test_a_chain_of_duplicates_counts_once_in_the_totals(tmp_path: Path) -> None:
+    db = atlas_db(tmp_path)
+    # A is 3 km from B and B 3 km from C: A and C, 6 km apart, are no pair, yet the three are one plant.
+    for index in range(3):
+        add_cap(db, add(db, f"Usine {index}", operator="Example Chemical", lat=north_of(48.0, 3 * index), lon=2.0),
+                100)
+    add_total(db, 150)
+    report = run(db)
+    assert len(report.duplicates) == 2 and report.over_total == ()
+
+
 @pytest.mark.parametrize("left_out", ["failed", "planned", "project", "closed", "duplicate", "older year"])
 def test_placed_sum_leaves_out_what_must_not_count(tmp_path: Path, left_out: str) -> None:
     db = atlas_db(tmp_path)

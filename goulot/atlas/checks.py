@@ -17,6 +17,7 @@ from urllib.parse import urlsplit
 
 from goulot.atlas import store
 from goulot.atlas.names import COUNTRY_NAMES_FILE, _singular, distinctive, same_company
+from goulot.atlas.plants import plant_heads
 from goulot.atlas.units import converted, site_amount
 from goulot.chain.geo import country_at, near_country
 from goulot.chain.leadtimes import great_circle_km
@@ -312,9 +313,9 @@ def check_totals(placed: float, world: float | None) -> str | None:
     return "over_world_total" if world and placed > OVER_TOTAL * world else None
 
 
-def _over_total(conn: Connection, counted: set[int], twins: Mapping[int, set[int]]) -> tuple[str, ...]:
+def _over_total(conn: Connection, counted: set[int], plants: Mapping[int, int]) -> tuple[str, ...]:
     """The products whose placed capacity passes the published world total of the same nature. `counted`: the sites
-    that may count; of a duplicate pair, only the first."""
+    that may count; of one plant, only the first."""
     found = []
     for product in conn.execute("SELECT key, unit, form_factors_json FROM atlas_products ORDER BY key").fetchall():
         factors = json.loads(product["form_factors_json"])
@@ -329,11 +330,11 @@ def _over_total(conn: Connection, counted: set[int], twins: Mapping[int, set[int
                                     "AND check_state = 'ok' ORDER BY site_id, id", (product["key"], basis)):
                 if row["site_id"] in counted:
                     sites.setdefault(row["site_id"], []).append(row)
-            placed: dict[int, float] = {}
+            placed: dict[int, float] = {}  # plant -> amount
             for number, rows in sites.items():
                 amount = site_amount(rows, product["unit"], factors, year=None, middle=False)
-                if amount and not twins.get(number, set()) & placed.keys():
-                    placed[number] = amount
+                if amount:
+                    placed.setdefault(plants.get(number, number), amount)
             if check_totals(sum(placed.values()), world):
                 found.append(product["key"])
                 break
@@ -400,11 +401,9 @@ def run_checks(conn: Connection, borders: list[dict[str, Any]] | None, now: date
                             "ON s.id = l.source_id ORDER BY l.site_id, s.url"):
         urls.setdefault(row["site_id"], []).append(row["url"])
     duplicates = find_duplicates([view for view, _ in sites])
-    twins: dict[int, set[int]] = {}
     pairs: dict[int, list[dict[str, Any]]] = {}
     for first, second, reason in duplicates:
         for one, other in ((first, second), (second, first)):
-            twins.setdefault(one, set()).add(other)
             said = f"avec le site {other} ({DUPLICATE_REASONS[reason]})"
             # `other`: what the shares read, never the French sentence.
             pairs.setdefault(one, []).append({"code": "probable_duplicate", "detail": said, "other": other})
@@ -434,6 +433,7 @@ def run_checks(conn: Connection, borders: list[dict[str, Any]] | None, now: date
             contradicted.add(row["site_id"])
     order = [*SITE_CODES, "unit_unknown"]
     failures.sort(key=lambda f: (order.index(f.code), f.site_id))
+    plants = plant_heads((first, second) for first, second, _ in duplicates)
     return CheckReport(ok=ok, failed=tuple(failures), duplicates=tuple(duplicates),
-                       over_total=_over_total(conn, counted, twins), contradictions=len(contradicted),
+                       over_total=_over_total(conn, counted, plants), contradictions=len(contradicted),
                        unknown_status=unknown, positions_checked=bool(borders))

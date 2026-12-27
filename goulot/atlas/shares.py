@@ -9,6 +9,7 @@ import math
 from dataclasses import dataclass
 from sqlite3 import Connection, Row
 
+from goulot.atlas.plants import plant_heads
 from goulot.atlas.units import converted, site_amount
 from goulot.atlas.zones import zone_of
 from goulot.compliance.concentration import hhi
@@ -132,20 +133,12 @@ def _runs(site: Row, year: int | None) -> bool:
 
 
 def _plants(conn: Connection) -> dict[int, int]:
-    """site -> the number standing for its plant: the probable duplicates the checks found, chained."""
-    head: dict[int, int] = {}
-
-    def find(number: int) -> int:
-        while head.setdefault(number, number) != number:
-            number = head[number]
-        return number
-
-    for row in conn.execute("SELECT id, issues_json FROM atlas_sites "
-                            "WHERE issues_json LIKE '%probable_duplicate%'"):
-        for note in json.loads(row["issues_json"]):
-            if note.get("code") == "probable_duplicate" and "other" in note:
-                head[find(row["id"])] = find(note["other"])
-    return {number: find(number) for number in list(head)}
+    """site -> the number standing for its plant, from the probable duplicates the checks found."""
+    return plant_heads((row["id"], note["other"])
+                       for row in conn.execute("SELECT id, issues_json FROM atlas_sites "
+                                               "WHERE issues_json LIKE '%probable_duplicate%'")
+                       for note in json.loads(row["issues_json"])
+                       if note.get("code") == "probable_duplicate" and "other" in note)
 
 
 def _amounts(conn: Connection, inventory: _Inventory, basis: str,
