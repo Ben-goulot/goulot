@@ -111,10 +111,12 @@ def _document(conn: Connection) -> dict[str, Any]:
         "lines": _rows(conn, "SELECT id, kind, name, operator, countries_json, geometry_json, capacity, unit, status, "
                              "registry_ids_json, source_id FROM atlas_lines ORDER BY id"),
         "shares": _shares(conn, [product["key"] for product in products]),
-        "flows": [],
+        "flows": _rows(conn, "SELECT product_key, hs, year, reporter_iso2, partner_iso2, flow, quantity_t, value, "
+                             "currency, source_id FROM atlas_flows ORDER BY product_key, hs, year, reporter_iso2, "
+                             "partner_iso2, flow"),
     }
     used = {link["source_id"] for link in links}
-    for section in ("capacities", "inputs", "substitutes", "country_shares", "world_totals", "lines"):
+    for section in ("capacities", "inputs", "substitutes", "country_shares", "world_totals", "lines", "flows"):
         used |= {row["source_id"] for row in document[section]}
     document["sources"] = [s for s in _rows(conn, "SELECT id, url, publisher, reliability, read_on "
                                                   "FROM atlas_sources ORDER BY id") if s["id"] in used]

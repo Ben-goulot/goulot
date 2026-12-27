@@ -27,7 +27,12 @@ def _known() -> frozenset[str]:
     return frozenset(str(country["iso2"]) for country in json.loads(DATA_FILE.read_text(encoding="utf-8")))
 
 
+def is_country(iso2: str) -> bool:
+    """Whether the embedded borders know that code: a group of countries is none."""
+    return iso2 in _known()
+
+
 def zone_of(iso2: str) -> str:
-    if iso2 not in _known():
+    if not is_country(iso2):
         raise ValueError(f"Code de pays inconnu : {iso2}")
     return _ZONE_OF.get(iso2, "rest_of_world")

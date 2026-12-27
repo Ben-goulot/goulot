@@ -77,6 +77,17 @@ sources:
     # mines, raffineries, chimie, chaux, alumine et fonderies, distribution de gaz
     activities: ["0600", "0700", "080", "0990", "1701", "1709", "181", "182", "1831", "189", "2031", "2131", "2133",
                  "2139", "2700"]
+  # Flux douaniers entre pays (« atlas flows »). Jamais UN Comtrade : voir excluded_domains.
+  - id: eurostat_comext
+    publisher: "Eurostat, Comext"
+    hosts: [ec.europa.eu]
+    licence: "réutilisation permise avec mention, sauf les déclarations de la Suisse et du Liechtenstein, et celles de l'Autriche au-delà de 6 chiffres"
+    attribution: "Source : Eurostat, Comext (DS-045409) ; quantités en tonnes calculées à partir des centaines de kilogrammes."
+  - id: us_census_trade
+    publisher: "US Census Bureau"
+    hosts: [api.census.gov]
+    licence: "domaine public (États-Unis)"
+    attribution: "Source : US Census Bureau ; totaux par pays et quantités en tonnes calculées à partir des codes à 10 chiffres."
 
 batch_max_sites: 30
 wave_size: 12

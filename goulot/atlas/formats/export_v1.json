@@ -347,7 +347,37 @@
         }
       }
     },
-    "flows": {"type": "array", "maxItems": 0},
+    "flows": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "product_key",
+          "hs",
+          "year",
+          "reporter_iso2",
+          "partner_iso2",
+          "flow",
+          "quantity_t",
+          "value",
+          "currency",
+          "source_id"
+        ],
+        "properties": {
+          "product_key": {"type": "string"},
+          "hs": {"type": "string"},
+          "year": {"type": "integer"},
+          "reporter_iso2": {"type": "string"},
+          "partner_iso2": {"type": "string"},
+          "flow": {"enum": ["import", "export"]},
+          "quantity_t": {"type": ["number", "null"]},
+          "value": {"type": ["number", "null"]},
+          "currency": {"enum": ["EUR", "USD"]},
+          "source_id": {"type": "integer"}
+        }
+      }
+    },
     "notices": {"type": "array", "items": {"type": "string"}}
   },
   "$defs": {

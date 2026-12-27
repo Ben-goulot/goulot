@@ -1,0 +1,265 @@
+"""How much of a product goes from one country to another, from customs figures, and the straits on the way. A flow is
+never invented: a quantity the service does not give stays null, a group of countries never becomes a country, and
+whatever no source says stays unknown.
+
+Only two services are asked: Eurostat Comext for what the member states declare, always at six digits (beyond them,
+Austria's declarations may not be used commercially, nor anything Switzerland and Liechtenstein declare), and the US
+Census Bureau, which needs its key and publishes quantities at ten digits only."""
+
+from __future__ import annotations
+
+import math
+import re
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import date
+from sqlite3 import Connection
+from typing import Any
+from urllib.parse import urlencode
+
+import httpx2
+
+from goulot.atlas import store
+from goulot.atlas.products import AtlasProduct
+from goulot.atlas.text import one_line
+from goulot.atlas.zones import is_country
+from goulot.chain.countries import iso2_from_name
+from goulot.chain.places import REGION_OF, ROUTES
+from goulot.db.connection import utcnow
+from goulot.net.client import fetch
+from goulot.prices import sources
+from goulot.prices.collect import status_of
+from goulot.prices.sources import PriceSourceError
+from goulot.security.secrets import get_secret
+
+COMEXT = "https://ec.europa.eu/eurostat/api/comext/dissemination/statistics/1.0/data/DS-045409"
+CENSUS = "https://api.census.gov/data/timeseries/intltrade/{direction}/hs"
+# The member states: the only countries whose declarations are asked of Eurostat.
+MEMBERS = "AT BE BG CY CZ DE DK EE ES FI FR GR HR HU IE IT LT LU LV MT NL PL PT RO SE SI SK".split()  # noqa: SIM905
+EUROSTAT_CODES = {"EL": "GR", "XS": "RS"}  # where Eurostat's codes are not those of the borders
+COMEXT_FLOWS = {"import": "1", "export": "2"}
+# (value, quantity, code, description) columns of each direction.
+CENSUS_COLUMNS = {"import": ("GEN_VAL_YR", "GEN_QY1_YR", "I_COMMODITY", "I_COMMODITY_LDESC"),
+                  "export": ("ALL_VAL_YR", "QTY_1_YR", "E_COMMODITY", "E_COMMODITY_LDESC")}
+TONNES_PER_UNIT = {"KG": 0.001, "T": 1.0}  # any other unit of the Census Bureau is no weight
+# Spellings of the Census Bureau that the names of the app do not cover.
+CENSUS_NAMES = {"HONG KONG": "HK", "MACAU": "MO", "MACAO": "MO", "KOSOVO": "XK", "ST VINCENT AND THE GRENADINES": "VC",
+                "SVALBARD, JAN MAYEN ISLAND": "SJ"}
+
+
+@dataclass(frozen=True)
+class _Flow:
+    reporter: str
+    partner: str
+    flow: str
+    quantity_t: float | None
+    value: float | None
+    currency: str
+
+
+# One request: (its address without any key, the flows it holds, the countries it names that nobody knows).
+_Answer = tuple[str, list[_Flow], set[str]]
+
+
+def straits_between(origin_iso2: str, destination_iso2: str) -> list[str] | None:
+    """The straits of the usual sea route, in order; None when the route is not known."""
+    origin, destination = REGION_OF.get(origin_iso2), REGION_OF.get(destination_iso2)
+    if origin is None or destination is None:
+        return None
+    if origin == destination:
+        return []
+    if (origin, destination) in ROUTES:
+        return list(ROUTES[(origin, destination)])
+    back = ROUTES.get((destination, origin))
+    return None if back is None else back[::-1]
+
+
+def latest_complete_year(today: date) -> int:
+    """Last year's figures are complete from April on."""
+    return today.year - 1 if today.month >= 4 else today.year - 2
+
+
+def _amount(value: Any) -> float | None:
+    number = sources.number(value)
+    return number if number is not None and math.isfinite(number) and number >= 0 else None
+
+
+def _flow(reporter: str, partner: str, flow: str, quantity: float | None, value: float | None,
+          currency: str) -> _Flow | None:
+    """None when there is no trade to tell. A quantity of 0 for goods worth money is a missing one."""
+    if quantity == 0 and value:
+        quantity = None
+    return _Flow(reporter, partner, flow, quantity, value, currency) if quantity or value else None
+
+
+# --- Eurostat ---------------------------------------------------------------------------------------------------
+def _comext_flows(data: Any, code: str, year: int, flow: str) -> list[_Flow]:
+    """JSON-stat 2.0: `value` holds flat positions, row by row over the dimensions of `id`; the missing are absent."""
+    values = data["value"]
+    if not values:
+        return []
+    cells = values.items() if isinstance(values, dict) else enumerate(values)
+    ids, sizes = data["id"], data["size"]
+    codes = {name: {at: key for key, at in data["dimension"][name]["category"]["index"].items()} for name in ids}
+    asked = {"product": code, "flow": COMEXT_FLOWS[flow], "time": str(year)}
+    if (any(list(codes[name].values()) != [wanted] for name, wanted in asked.items())
+            or any(size != 1 for name, size in zip(ids, sizes, strict=True)
+                   if name not in ("reporter", "partner", "indicators"))):
+        raise PriceSourceError("ambiguous JSON-stat dimensions")
+    found: dict[tuple[str, str], dict[str, float | None]] = {}
+    for position, raw in cells:
+        rest, at = int(position), {}
+        for name, size in zip(reversed(ids), reversed(sizes), strict=True):
+            rest, index = divmod(rest, size)
+            at[name] = codes[name][index]
+        reporter, partner = (EUROSTAT_CODES.get(at[name], at[name]) for name in ("reporter", "partner"))
+        if reporter in MEMBERS and partner != reporter and is_country(partner):
+            found.setdefault((reporter, partner), {})[at["indicators"]] = _amount(raw)
+    flows = []
+    for (reporter, partner), amounts in found.items():
+        hundreds = amounts.get("QUANTITY_IN_100KG")
+        flows.append(_flow(reporter, partner, flow, None if hundreds is None else hundreds / 10,
+                           amounts.get("VALUE_IN_EUROS"), "EUR"))
+    return [f for f in flows if f]
+
+
+def _comext(http: httpx2.Client, code: str, year: int, flow: str) -> _Answer:
+    query = [("format", "JSON"), ("lang", "EN"), ("freq", "A"), *(("reporter", member) for member in MEMBERS),
+             ("product", code), ("flow", COMEXT_FLOWS[flow]), ("time", str(year))]
+    url = f"{COMEXT}?{urlencode(query)}"
+    sources.pause()
+    return url, _comext_flows(sources.ok_json(fetch(http, url)), code, year, flow), set()
+
+
+# --- US customs -------------------------------------------------------------------------------------------------
+def _country(name: str) -> str | None:
+    """The code of a country of the Census Bureau's list; None for a name nobody knows."""
+    if found := CENSUS_NAMES.get(name.strip().upper()):
+        return found
+    tail, _, head = name.partition(", ")  # « KOREA, SOUTH »
+    for spelling in (name, f"{head} {tail}" if head else "", re.sub(r"\(.*?\)", "", name),
+                     re.sub(r"(?i)\band\b", " ", name)):
+        if spelling and (found := iso2_from_name(spelling)):
+            return found
+    return None
+
+
+def _census_flows(rows: Any, code: str, flow: str, named: Callable[[str], bool]) -> tuple[list[_Flow], set[str]]:
+    """The ten-digit lines of a country added up; only the codes whose description names the product, if any does.
+    A sum with a part missing is no sum: it stays null."""
+    value_column, quantity_column, code_column, desc_column = CENSUS_COLUMNS[flow]
+    wanted = (value_column, quantity_column, "UNIT_QY1", "CTY_CODE", "CTY_NAME", code_column, desc_column)
+    if not isinstance(rows, list) or not rows or not all(isinstance(row, list) for row in rows):
+        raise PriceSourceError("unexpected columns")
+    head = rows[0]
+    if not set(wanted) <= set(head):
+        raise PriceSourceError("unexpected columns")
+    places = [head.index(column) for column in wanted]
+    lines = []
+    chosen: set[str] = set()  # read on every line: a named code without trade still rules the others out
+    for row in rows[1:]:
+        if len(row) < len(head):
+            continue
+        value, quantity, unit, number, name, ten, desc = (row[place] for place in places)
+        value, quantity = _amount(value), _amount(quantity)
+        if str(ten).startswith(code) and named(str(desc)):
+            chosen.add(str(ten))
+        if str(ten).startswith(code) and (value != 0 or quantity):
+            lines.append((str(number), str(name), str(ten), str(unit).upper(), value, quantity))
+    totals: dict[str, list[tuple[float | None, float | None]]] = {}
+    unknown: set[str] = set()
+    for number, name, ten, unit, value, quantity in lines:
+        # Below 1000 are groups of countries; « - » is the total.
+        if (chosen and ten not in chosen) or not (number.isdecimal() and int(number) >= 1000):
+            continue
+        iso2 = _country(name)
+        if iso2 is None:
+            unknown.add(one_line(name, 60))
+            continue
+        tonnes = TONNES_PER_UNIT.get(unit)
+        weight = None if tonnes is None or quantity is None or (quantity == 0 and value) else quantity * tonnes
+        totals.setdefault(iso2, []).append((value, weight))
+    flows = []
+    for iso2, parts in totals.items():
+        values = [value for value, _ in parts if value is not None]
+        weights = [weight for _, weight in parts if weight is not None]
+        flows.append(_flow("US", iso2, flow, sum(weights) if len(weights) == len(parts) else None,
+                           sum(values) if len(values) == len(parts) else None, "USD"))
+    return [f for f in flows if f], unknown
+
+
+def _census(http: httpx2.Client, key: str, code: str, year: int, flow: str,
+            named: Callable[[str], bool]) -> _Answer:
+    """December's year-to-date columns: the whole year."""
+    value_column, quantity_column, code_column, desc_column = CENSUS_COLUMNS[flow]
+    columns = (value_column, quantity_column, "UNIT_QY1", "CTY_CODE", "CTY_NAME", code_column, desc_column)
+    url = CENSUS.format(direction=f"{flow}s")
+    query = {"get": ",".join(columns), "COMM_LVL": "HS10", code_column: f"{code}*", "time": f"{year}-12"}
+    sources.pause()
+    rows = sources.census_table(http, url, {**query, "key": key})
+    flows, unknown = ([], set[str]()) if rows is None else _census_flows(rows, code, flow, named)
+    return f"{url}?{urlencode(query)}", flows, unknown
+
+
+# --- the import -------------------------------------------------------------------------------------------------
+def _write(conn: Connection, product_key: str, code: str, year: int, url: str, source: str,
+           flows: list[_Flow]) -> None:
+    """A figure already held is left as it is, with its source: the same import twice changes nothing."""
+    source_id = None
+    for f in flows:
+        at = (product_key, code, year, f.reporter, f.partner, f.flow)
+        old = conn.execute("SELECT quantity_t, value, currency FROM atlas_flows WHERE product_key = ? AND hs = ? "
+                           "AND year = ? AND reporter_iso2 = ? AND partner_iso2 = ? AND flow = ?", at).fetchone()
+        if old is not None and tuple(old) == (f.quantity_t, f.value, f.currency):
+            continue
+        if source_id is None:
+            source_id = store.add_source(conn, url, store.map_source(source)["publisher"], utcnow()[:10])
+        conn.execute(
+            "INSERT INTO atlas_flows (product_key, hs, year, reporter_iso2, partner_iso2, flow, quantity_t, value, "
+            "currency, source_id, recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT (product_key, hs, year, reporter_iso2, partner_iso2, flow) DO UPDATE SET "
+            "quantity_t = excluded.quantity_t, value = excluded.value, currency = excluded.currency, "
+            "source_id = excluded.source_id, recorded_at = excluded.recorded_at",
+            (*at, f.quantity_t, f.value, f.currency, source_id, utcnow()))
+
+
+def import_flows(conn: Connection, http: httpx2.Client, product: AtlasProduct, year: int, *,
+                 missing: list[str] | None = None) -> int:
+    """The flows of `year` under the product's customs codes; returns how many the sources give. What could not be
+    read is added to `missing`, in French, never with the source's own text nor the key. Everything is asked first,
+    then written at once."""
+    for code in product.hs:
+        if not re.fullmatch(r"[0-9]{6}", code):
+            raise ValueError(f"Code douanier « {one_line(code, 20)} » : seuls les codes à 6 chiffres sont demandés.")
+    said: list[str] = []
+    key = get_secret("census")
+    named = sources.naming(tuple(product.names.values()))
+    answers: list[tuple[str, str, _Answer]] = []  # (source, code, answer)
+    for code in product.hs:
+        for flow in COMEXT_FLOWS:
+            try:
+                answers.append(("eurostat_comext", code, _comext(http, code, year, flow)))
+            except Exception as exc:  # whatever a source sends must not stop the others
+                said.append(f"Eurostat : {status_of(exc)}")
+            if not key:  # without it the service answers a page, not figures: nothing is asked
+                said.append(f"douanes américaines : {status_of(PriceSourceError('missing key'))}")
+                continue
+            try:
+                answers.append(("us_census_trade", code, _census(http, key, code, year, flow, named)))
+            except Exception as exc:
+                said.append(f"douanes américaines : {status_of(exc)}")
+    unknown = sorted(set().union(*(answer[2] for _, _, answer in answers)))
+    if unknown:
+        said.append(f"douanes américaines : pays non reconnus, laissés de côté ({', '.join(unknown)})")
+    conn.execute("SAVEPOINT flows")
+    try:
+        for source, code, (url, flows, _) in answers:
+            _write(conn, product.key, code, year, url, source, flows)
+    except BaseException:
+        conn.execute("ROLLBACK TO flows")
+        conn.execute("RELEASE flows")
+        raise
+    conn.execute("RELEASE flows")
+    if missing is not None:
+        missing.extend(dict.fromkeys(said))
+    return sum(len(answer[1]) for _, _, answer in answers)

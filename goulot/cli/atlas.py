@@ -9,7 +9,7 @@ import sqlite3
 import sys
 from datetime import UTC, datetime
 
-from goulot.atlas import checks, shares, store
+from goulot.atlas import checks, flows, shares, store
 from goulot.atlas import export as atlas_export
 from goulot.atlas import series as atlas_series
 from goulot.atlas.products import load_products
@@ -115,6 +115,40 @@ def _export(settings: Settings) -> None:
         manifest = atlas_export.export(conn, out, datetime.now(UTC))
     print(f"Carte exportée dans {out} : {count(manifest.products, 'produit')}, {count(manifest.sites, 'site')}, "
           f"{count(manifest.sources, 'source')}.")
+
+
+def _flows(settings: Settings) -> None:
+    """Who sells to whom, product by product, for the latest complete year."""
+    db = store.open_db(settings)
+    _require_folder(settings)
+    names = _product_names(db)
+    products = load_products(settings.atlas_dir / "produits.yaml")
+    listed = [p for p in products if p.key in names]
+    coded = [p for p in listed if p.hs]
+    year = flows.latest_complete_year(datetime.now(UTC).date())
+    print(f"Flux douaniers de {year} : {count(len(coded), 'produit')} à demander.", flush=True)
+    client = build_client(store.map_allowlist())
+    try:
+        for product in coded:
+            name = one_line(names[product.key].get("fr", product.key), 80)
+            missing: list[str] = []
+            try:
+                with db.connect() as conn:
+                    found = flows.import_flows(conn, client, product, year, missing=missing)
+            except ValueError as exc:  # a refused code: the other products are still asked
+                print(f"{name} : {exc}")
+                continue
+            print(f"{name} : {found} flux en {year}" if found else f"{name} : aucun flux lu pour {year}, inconnu",
+                  flush=True)
+            for line in missing:
+                print(f"  {line}")
+    finally:
+        client.close()
+    if absent := [p.names.get("fr", p.key) for p in products if p.key not in names]:
+        print("Pas encore sur la carte (lancez « ./bin/goulot atlas sync-products ») : "
+              f"{', '.join(one_line(name, 80) for name in absent)}.")
+    if without := len(listed) - len(coded):
+        print(f"Sans code douanier, non demandés : {count(without, 'produit')}.")
 
 
 def _dates(check: atlas_series.SeriesCheck) -> str:
@@ -273,7 +307,7 @@ def _set_key(settings: Settings) -> None:
 
 
 ACTIONS = {"sync-products": _sync_products, "status": _status, "export": _export, "check-series": _check_series,
-           "set-key": _set_key, "check": _check}
+           "set-key": _set_key, "check": _check, "flows": _flows}
 
 
 def cmd_atlas(settings: Settings, args: argparse.Namespace) -> None:

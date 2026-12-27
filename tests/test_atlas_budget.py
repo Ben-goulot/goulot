@@ -141,7 +141,7 @@ def test_month_spend_reads_without_writing(settings: Settings, clock: ManualCloc
     db = Database(settings.atlas_db_path)
     db.migrate(older)
     assert spend.month_spend(settings, clock) is None
-    assert db.pending_migrations(store.MIGRATIONS_DIR) == [3, 8]
+    assert db.pending_migrations(store.MIGRATIONS_DIR) == [3, 4, 8]
     map_base(settings, clock, 0.75)
     content = settings.atlas_db_path.read_bytes()
     assert spend.month_spend(settings, clock) == (0.75, 10.0)

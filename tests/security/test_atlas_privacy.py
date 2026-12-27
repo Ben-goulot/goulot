@@ -34,7 +34,8 @@ def test_map_tables_never_in_the_app_base() -> None:
 
 def test_map_hosts_never_enter_the_watch_list(monkeypatch: pytest.MonkeyPatch) -> None:
     """The map's sites are open to its commands only (config/atlas.yaml), never to the watch of every user."""
-    assert store.map_allowlist().hosts == {"data.epa.gov", "data-donnees.az.ec.gc.ca", "data.gov.au"}
+    assert store.map_allowlist().hosts == {"data.epa.gov", "data-donnees.az.ec.gc.ca", "data.gov.au", "ec.europa.eu",
+                                           "api.census.gov"}
     assert not store.map_allowlist().allows("api.anthropic.com")
     listed = {**store.atlas_config(), "sources": [{"id": "x", "hosts": ["map-only.example"]}]}
     monkeypatch.setattr(store, "atlas_config", lambda: listed)

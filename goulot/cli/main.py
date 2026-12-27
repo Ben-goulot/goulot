@@ -440,6 +440,7 @@ def build_parser() -> argparse.ArgumentParser:
     asub.add_parser("sync-products", help="lit la liste des produits et complète leurs noms par Wikidata")
     asub.add_parser("export", help="écrit la carte contrôlée dans le dossier privé")
     asub.add_parser("check", help="contrôle les sites de la carte : sources, positions, doublons et totaux")
+    asub.add_parser("flows", help="lit les échanges entre pays dans les douanes (dans votre Terminal)")
     asub.add_parser("check-series", help="vérifie quelles séries de prix de la liste répondent (dans votre Terminal)")
     registries = asub.add_parser("registries", help="place les usines des registres officiels (dans votre Terminal)")
     registries.add_argument("--country", required=True, choices=["us", "ca", "au", "eu"], help="pays du registre")
