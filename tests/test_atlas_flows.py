@@ -17,6 +17,7 @@ import pytest
 from goulot.atlas import export as atlas_export
 from goulot.atlas import flows, store
 from goulot.atlas.products import AtlasProduct
+from goulot.atlas.zones import is_country
 from goulot.cli import atlas as atlas_cli
 from goulot.cli import main as cli
 from goulot.db.connection import Database
@@ -144,6 +145,17 @@ def test_unknown_route_is_none() -> None:
     assert flows.straits_between("RU", "RU") is None
     assert flows.straits_between("CN", "JP") == []
     assert flows.straits_between("CL", "AU") is None  # two regions without a route
+    assert flows.straits_between("US", "DE") is None
+
+
+# The table writes the Mediterranean as a destination with the name of the delivery zone, `europe_med`.
+@pytest.mark.parametrize(("origin", "destination", "way"), [
+    ("US", "IT", ["gibraltar"]), ("SA", "IT", ["hormuz", "bab_el_mandeb", "suez"]),
+    ("IT", "SA", ["suez", "bab_el_mandeb", "hormuz"]), ("CL", "IT", ["panama", "gibraltar"]),
+    ("IT", "CL", ["gibraltar", "panama"]), ("IT", "CN", ["suez", "bab_el_mandeb", "malacca"]),
+    ("DE", "IT", ["gibraltar"]), ("IT", "DE", ["gibraltar"]), ("IT", "GR", [])])
+def test_the_mediterranean_is_looked_for_under_both_names(origin: str, destination: str, way: list[str]) -> None:
+    assert flows.straits_between(origin, destination) == way
 
 
 # --- Eurostat ---------------------------------------------------------------------------------------------------
@@ -263,22 +275,51 @@ def test_census_keeps_every_code_when_none_names_the_product(tmp_path: Path, cen
     assert stored(db) == {("US", "CA", "import"): (1.5, 15, "USD")}
 
 
-@pytest.mark.parametrize(("name", "iso2"), [
-    ("KOREA, SOUTH", "KR"), ("HONG KONG", "HK"), ("MACAU", "MO"), ("CONGO (KINSHASA)", "CD"),
-    ("ST KITTS AND NEVIS", "KN"), ("ST VINCENT AND THE GRENADINES", "VC"),
-    ("FALKLAND ISLANDS (ISLAS MALVINAS)", "FK")])
-def test_census_spellings_of_countries(tmp_path: Path, census_key: None, name: str, iso2: str) -> None:
-    db = base(tmp_path)
-    run(db, service(us_in=[ten("5700", name, 10, 1000)]))
-    assert list(stored(db)) == [("US", iso2, "import")]
-
-
-def test_a_country_name_nobody_knows_is_said_and_never_stored(tmp_path: Path, census_key: None) -> None:
+# The names are the official list's, as the service writes them: only the code decides.
+@pytest.mark.parametrize(("number", "name", "iso2"), [
+    ("4099", "DENMARK, EXCEPT GREENLAND", "DK"), ("7630", "CONGO, REPUBLIC OF THE CONGO", "CG"),
+    ("7660", "CONGO, DEMOCRATIC REPUBLIC OF THE CONGO (FORMERLY ZA", "CD"), ("5800", "KOREA, SOUTH", "KR"),
+    ("5660", "MACAO", "MO"), ("2488", "SAINT VINCENT AND THE GRENADINES", "VC"), ("4803", "KOSOVO", "XK"),
+    ("5082", "GAZA STRIP ADMINISTERED BY ISRAEL", "PS"), ("5083", "WEST BANK ADMINISTERED BY ISRAEL", "PS"),
+    ("2831", "GUADELOUPE", "FR"), ("2839", "MARTINIQUE", "FR"), ("3170", "FRENCH GUIANA", "FR"),
+    ("7904", "REUNION", "FR"), ("7881", "MAYOTTE", "FR"), ("4031", "SVALBARD AND JAN MAYEN", "NO"),
+    ("6023", "COCOS (KEELING) ISLANDS", "AU"), ("6024", "CHRISTMAS ISLAND (IN THE INDIAN OCEAN)", "AU"),
+    ("6143", "TOKELAU", "NZ"), ("9800", "UNITED STATES MINOR OUTLYING ISLANDS", "US"),
+    ("4280", "A NAME NOBODY WROTE", "DE")])
+def test_a_country_is_told_by_its_census_code(tmp_path: Path, census_key: None, number: str, name: str,
+                                              iso2: str) -> None:
     missing: list[str] = []
     db = base(tmp_path)
-    run(db, service(us_in=[ten("9999", "ATLANTIS", 10, 10)]), missing=missing)
+    run(db, service(us_in=[ten(number, name, 10, 1000)]), missing=missing)
+    assert list(stored(db)) == [("US", iso2, "import")] and missing == []
+
+
+def test_two_census_codes_of_one_country_add_up(tmp_path: Path, census_key: None) -> None:
+    imports = [ten("4279", "FRANCE", 100, 2000), ten("2831", "GUADELOUPE", 10, 500)]
+    exports = [ten("4279", "FRANCE", 100, 2000), ten("7904", "REUNION", 10, 0)]  # a part missing: no sum
+    db = base(tmp_path)
+    assert run(db, service(us_in=imports, us_out=exports)) == 2
+    assert stored(db) == {("US", "FR", "import"): (2.5, 110, "USD"), ("US", "FR", "export"): (None, 110, "USD")}
+
+
+def test_a_code_missing_from_the_list_or_the_borders_is_said_and_never_stored(tmp_path: Path,
+                                                                             census_key: None) -> None:
+    missing: list[str] = []
+    db = base(tmp_path)
+    run(db, service(us_in=[ten("9999", "ATLANTIS", 10, 10), ten("4720", "GIBRALTAR", 10, 10),
+                           ten("8888", "CHINA", 10, 10)]), missing=missing)
     assert stored(db) == {}
-    assert missing == ["douanes américaines : pays non reconnus, laissés de côté (ATLANTIS)"]
+    assert missing == ["douanes américaines : pays non reconnus, laissés de côté (ATLANTIS, CHINA, GIBRALTAR)"]
+
+
+def test_the_census_country_list_matches_the_embedded_borders() -> None:
+    path = Path(flows.__file__).resolve().parents[1] / "data" / "census_countries.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert data["source"] == "https://www.census.gov/foreign-trade/schedules/c/country.txt"
+    assert data["read_on"] == "2026-12-27"
+    countries = data["countries"]
+    assert len(countries) == 241 and all(len(code) == 4 and code.isdecimal() for code in countries)
+    assert {iso2 for iso2 in countries.values() if not is_country(iso2)} == {"GI"}
 
 
 def test_no_trade_under_a_code_is_no_flow_and_no_failure(tmp_path: Path, census_key: None) -> None:
@@ -342,6 +383,55 @@ def test_flows_import_twice_changes_nothing(tmp_path: Path, census_key: None) ->
         assert everything(conn) == first
     run(db, service(eu_in={("DE", "SA"): (120, None)}))  # a revised figure replaces the former one
     assert stored(db)[("DE", "SA", "import")] == (None, 120, "EUR") and len(stored(db)) == 2
+
+
+def test_a_revision_removes_the_lines_a_reporter_no_longer_gives(tmp_path: Path, census_key: None) -> None:
+    db = base(tmp_path)
+    first = service(eu_in={("DE", "SA"): (100, 10), ("DE", "CN"): (50, 5), ("FR", "SA"): (30, 3)},
+                    eu_out={("DE", "CN"): (20, 2)},
+                    us_in=[ten("5700", "CHINA", 10, 1000), ten("1220", "CANADA", 10, 1000)])
+    assert run(db, first) == 6
+    other_year = ("DE", "BR", "import")
+    with db.transaction() as conn:  # the same reporter and direction, another year and another code: not revised
+        for hs, year in (("999901", YEAR - 1), ("888801", YEAR)):
+            conn.execute("INSERT INTO atlas_flows SELECT product_key, ?, ?, reporter_iso2, ?, flow, quantity_t, value, "
+                         "currency, source_id, recorded_at FROM atlas_flows WHERE reporter_iso2 = 'DE' AND "
+                         "partner_iso2 = 'SA' AND hs = '999901' AND year = ?", (hs, year, other_year[1], YEAR))
+    assert run(db, service(eu_in={("DE", "SA"): (100, 10)}, us_in=[ten("5700", "CHINA", 10, 1000)])) == 2
+    with db.connect() as conn:
+        kept = sorted((r["hs"], r["year"], r["reporter_iso2"], r["partner_iso2"], r["flow"])
+                      for r in conn.execute("SELECT * FROM atlas_flows"))
+    assert kept == [("888801", YEAR, "DE", "BR", "import"), ("999901", YEAR - 1, "DE", "BR", "import"),
+                    ("999901", YEAR, "DE", "CN", "export"),  # nothing answered for the exports
+                    ("999901", YEAR, "DE", "SA", "import"),
+                    ("999901", YEAR, "FR", "SA", "import"),  # this reporter is absent from the answer
+                    ("999901", YEAR, "US", "CN", "import")]
+
+
+@pytest.mark.parametrize("answer", ["another reporter", "empty", "refusal"])
+def test_nothing_is_removed_without_a_line_of_the_reporter(tmp_path: Path, census_key: None, answer: str) -> None:
+    db = base(tmp_path)
+    run(db, service(eu_in={("DE", "SA"): (100, 10)}, us_in=[ten("5700", "CHINA", 10, 1000)]))
+    before = stored(db)
+    later = {"another reporter": service(eu_in={("FR", "CN"): (1, 1)}), "empty": service(),
+             "refusal": lambda request: httpx2.Response(503)}[answer]
+    run(db, later)
+    assert {at: figures for at, figures in stored(db).items() if at[0] != "FR"} == before
+
+
+def test_a_refused_census_key_is_said_as_such(tmp_path: Path, census_key: None,
+                                              caplog: pytest.LogCaptureFixture) -> None:
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        if request.url.host == "ec.europa.eu":
+            return httpx2.Response(200, json={"id": [], "size": [], "dimension": {}, "value": {}})
+        if request.url.path == "/data/invalid_key.html":
+            return httpx2.Response(200, html="<html>\n<head>\n<title>Invalid Key</title>\n</head></html>")
+        return httpx2.Response(302, headers={"Location": "https://api.census.gov/data/invalid_key.html"})
+
+    missing: list[str] = []
+    assert run(base(tmp_path), handler, missing=missing) == 0
+    assert missing == ["douanes américaines : clé refusée (« ./bin/goulot setup »)"]
+    assert CENSUS_KEY not in " ".join(missing) + caplog.text
 
 
 def test_each_flow_keeps_its_source_and_never_the_key(tmp_path: Path, census_key: None) -> None:

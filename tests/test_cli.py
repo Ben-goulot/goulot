@@ -125,6 +125,24 @@ def test_setup_does_not_blame_the_key_for_a_refused_request(monkeypatch: pytest.
     assert "la clé n'est pas en cause" in out and "Access Denied" in out and "refusée ou inactive" not in out
 
 
+def test_setup_says_a_census_key_is_refused_in_french_only(settings: Settings, monkeypatch: pytest.MonkeyPatch,
+                                                           capsys: pytest.CaptureFixture[str]) -> None:
+    import httpx2
+
+    from goulot.net.allowlist import Allowlist
+    from goulot.net.client import build_client
+
+    page = "<html><head><title>Invalid Key</title></head></html>"
+    refusing = build_client(Allowlist(set()), transport=httpx2.MockTransport(lambda r: httpx2.Response(200, html=page)))
+    monkeypatch.setattr("goulot.net.client.build_client", lambda *_, **__: refusing)
+    monkeypatch.setattr("goulot.net.allowlist.load_allowlist", lambda *_: Allowlist(set()))
+    key = "FAKE" + "k" * 36
+    cli._test_price_key(settings, "census", key)
+    out = capsys.readouterr().out
+    assert "Test : clé refusée ou inactive. Longueur saisie : 40 caractères." in out
+    assert "refused" not in out and key not in out
+
+
 def test_other_commands_run_without_the_map(settings: Settings, monkeypatch: pytest.MonkeyPatch,
                                             capsys: pytest.CaptureFixture[str]) -> None:
     """An import error in the world map must never break the app's own commands."""

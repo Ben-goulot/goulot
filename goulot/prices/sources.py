@@ -160,6 +160,9 @@ def census_table(client: httpx2.Client, url: str, params: dict[str, str]) -> Any
         return None
     if result.status == 200 and b"Missing Key" in (result.content or b"")[:200]:
         raise PriceSourceError("missing key")
+    # A key it does not know: redirected to a page of its own, status 200.
+    if result.status == 200 and re.search(rb"<title>\s*Invalid Key\s*</title>", (result.content or b"")[:2000], re.I):
+        raise PriceSourceError("refused key")
     return ok_json(result)
 
 

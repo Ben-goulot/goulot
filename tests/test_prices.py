@@ -8,6 +8,7 @@ from datetime import date, datetime, timedelta
 from typing import Any
 
 import httpx2
+import pytest
 
 from goulot.api.context import AppContext
 from goulot.ledger import chain
@@ -294,6 +295,15 @@ def test_a_refused_key_is_told_from_a_refused_request() -> None:
     assert said("HTTP 401 : API_KEY_DISABLED") == "clé refusée (« ./bin/goulot setup »)"
     assert said("HTTP 403 : Access Denied") == "refus du service (HTTP 403)"
     assert said("HTTP 500 : API_KEY_INVALID") == "refus du service (HTTP 500)"
+
+
+def test_a_key_the_census_bureau_refuses_is_said_as_such() -> None:
+    key = "c" * 40
+    page = "<html>\n<head>\n<title>Invalid Key</title>\n</head></html>"
+    with pytest.raises(sources.PriceSourceError) as caught:
+        sources.census_unit_prices(client(lambda r: httpx2.Response(200, html=page)), key, "811292", date(2025, 1, 1))
+    assert str(caught.value) == "refused key"
+    assert collect.status_of(caught.value) == "clé refusée (« ./bin/goulot setup »)"
 
 
 def test_eia_history_is_read_page_by_page() -> None:

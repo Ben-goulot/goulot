@@ -8,11 +8,14 @@ Census Bureau, which needs its key and publishes quantities at ten digits only."
 
 from __future__ import annotations
 
+import json
 import math
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date
+from functools import lru_cache
+from pathlib import Path
 from sqlite3 import Connection
 from typing import Any
 from urllib.parse import urlencode
@@ -23,8 +26,7 @@ from goulot.atlas import store
 from goulot.atlas.products import AtlasProduct
 from goulot.atlas.text import one_line
 from goulot.atlas.zones import is_country
-from goulot.chain.countries import iso2_from_name
-from goulot.chain.places import REGION_OF, ROUTES
+from goulot.chain.places import REGION_OF, REGION_OF_ZONE, ROUTES
 from goulot.db.connection import utcnow
 from goulot.net.client import fetch
 from goulot.prices import sources
@@ -42,9 +44,8 @@ COMEXT_FLOWS = {"import": "1", "export": "2"}
 CENSUS_COLUMNS = {"import": ("GEN_VAL_YR", "GEN_QY1_YR", "I_COMMODITY", "I_COMMODITY_LDESC"),
                   "export": ("ALL_VAL_YR", "QTY_1_YR", "E_COMMODITY", "E_COMMODITY_LDESC")}
 TONNES_PER_UNIT = {"KG": 0.001, "T": 1.0}  # any other unit of the Census Bureau is no weight
-# Spellings of the Census Bureau that the names of the app do not cover.
-CENSUS_NAMES = {"HONG KONG": "HK", "MACAU": "MO", "MACAO": "MO", "KOSOVO": "XK", "ST VINCENT AND THE GRENADINES": "VC",
-                "SVALBARD, JAN MAYEN ISLAND": "SJ"}
+# The official list of the Census Bureau's four-digit country codes: its names are spelled too many ways to be read.
+CENSUS_COUNTRIES_FILE = Path(__file__).resolve().parents[1] / "data" / "census_countries.json"
 
 
 @dataclass(frozen=True)
@@ -68,10 +69,22 @@ def straits_between(origin_iso2: str, destination_iso2: str) -> list[str] | None
         return None
     if origin == destination:
         return []
-    if (origin, destination) in ROUTES:
-        return list(ROUTES[(origin, destination)])
-    back = ROUTES.get((destination, origin))
-    return None if back is None else back[::-1]
+    origins, destinations = _route_names(origin), _route_names(destination)
+    for start in origins:
+        for end in destinations:
+            if (start, end) in ROUTES:
+                return list(ROUTES[(start, end)])
+    for start in origins:
+        for end in destinations:
+            if (end, start) in ROUTES:
+                return ROUTES[(end, start)][::-1]
+    return None
+
+
+def _route_names(region: str) -> list[str]:
+    """The names a region has in ROUTES, which writes a destination as a delivery zone: the Mediterranean is
+    `europe_med` there."""
+    return [region, *(zone for zone, of in REGION_OF_ZONE.items() if of == region and zone != region)]
 
 
 def latest_complete_year(today: date) -> int:
@@ -132,16 +145,11 @@ def _comext(http: httpx2.Client, code: str, year: int, flow: str) -> _Answer:
 
 
 # --- US customs -------------------------------------------------------------------------------------------------
-def _country(name: str) -> str | None:
-    """The code of a country of the Census Bureau's list; None for a name nobody knows."""
-    if found := CENSUS_NAMES.get(name.strip().upper()):
-        return found
-    tail, _, head = name.partition(", ")  # « KOREA, SOUTH »
-    for spelling in (name, f"{head} {tail}" if head else "", re.sub(r"\(.*?\)", "", name),
-                     re.sub(r"(?i)\band\b", " ", name)):
-        if spelling and (found := iso2_from_name(spelling)):
-            return found
-    return None
+@lru_cache(maxsize=1)
+def _census_countries() -> dict[str, str]:
+    """Four-digit code of the Census Bureau -> country code."""
+    countries: dict[str, str] = json.loads(CENSUS_COUNTRIES_FILE.read_text(encoding="utf-8"))["countries"]
+    return countries
 
 
 def _census_flows(rows: Any, code: str, flow: str, named: Callable[[str], bool]) -> tuple[list[_Flow], set[str]]:
@@ -172,8 +180,8 @@ def _census_flows(rows: Any, code: str, flow: str, named: Callable[[str], bool])
         # Below 1000 are groups of countries; « - » is the total.
         if (chosen and ten not in chosen) or not (number.isdecimal() and int(number) >= 1000):
             continue
-        iso2 = _country(name)
-        if iso2 is None:
+        iso2 = _census_countries().get(number)
+        if iso2 is None or not is_country(iso2):
             unknown.add(one_line(name, 60))
             continue
         tonnes = TONNES_PER_UNIT.get(unit)
@@ -204,7 +212,18 @@ def _census(http: httpx2.Client, key: str, code: str, year: int, flow: str,
 # --- the import -------------------------------------------------------------------------------------------------
 def _write(conn: Connection, product_key: str, code: str, year: int, url: str, source: str,
            flows: list[_Flow]) -> None:
-    """A figure already held is left as it is, with its source: the same import twice changes nothing."""
+    """A figure already held is left as it is, with its source: the same import twice changes nothing. A revision
+    replaces: what a reporter of this answer no longer gives is removed."""
+    given: dict[tuple[str, str], set[str]] = {}  # (reporter, direction) -> partners
+    for f in flows:
+        given.setdefault((f.reporter, f.flow), set()).add(f.partner)
+    for (reporter, flow), partners in given.items():
+        at_reporter = (product_key, code, year, reporter, flow)
+        held = conn.execute("SELECT partner_iso2 FROM atlas_flows WHERE product_key = ? AND hs = ? AND year = ? "
+                            "AND reporter_iso2 = ? AND flow = ?", at_reporter).fetchall()
+        for partner in {row[0] for row in held} - partners:
+            conn.execute("DELETE FROM atlas_flows WHERE product_key = ? AND hs = ? AND year = ? AND reporter_iso2 = ? "
+                         "AND flow = ? AND partner_iso2 = ?", (*at_reporter, partner))
     source_id = None
     for f in flows:
         at = (product_key, code, year, f.reporter, f.partner, f.flow)

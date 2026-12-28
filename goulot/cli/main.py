@@ -208,7 +208,8 @@ def _test_price_key(settings: Settings, name: str, key: str) -> None:
             print(f"  Test impossible pour l'instant : l'EIA n'a pas servi la demande ({exc}), mais la clé n'est pas "
                   "en cause ; elle est enregistrée.")
         else:
-            print(f"  Test : clé refusée ou inactive ({exc}). Longueur saisie : {len(key)} caractères. Vérifiez le "
+            said = "" if str(exc) == "refused key" else f" ({exc})"  # our own English words say nothing to the user
+            print(f"  Test : clé refusée ou inactive{said}. Longueur saisie : {len(key)} caractères. Vérifiez le "
                   "lien d'activation de l'e-mail, puis relancez « ./bin/goulot setup » et collez-la de nouveau.")
     except httpx2.HTTPError as exc:
         print(f"  Test impossible pour l'instant ({type(exc).__name__}) ; la clé est enregistrée.")
