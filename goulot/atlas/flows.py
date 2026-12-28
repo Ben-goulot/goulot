@@ -184,6 +184,8 @@ def _census_flows(rows: Any, code: str, flow: str, named: Callable[[str], bool])
         if iso2 is None or not is_country(iso2):
             unknown.add(one_line(name, 60))
             continue
+        if iso2 == "US":  # American goods coming back: as for Eurostat, no partner is the reporter itself
+            continue
         tonnes = TONNES_PER_UNIT.get(unit)
         weight = None if tonnes is None or quantity is None or (quantity == 0 and value) else quantity * tonnes
         totals.setdefault(iso2, []).append((value, weight))

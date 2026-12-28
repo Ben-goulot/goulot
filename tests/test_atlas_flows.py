@@ -24,7 +24,7 @@ from goulot.db.connection import Database
 from goulot.prices import sources
 from goulot.settings import Settings
 from tests.atlas_helpers import FIXTURE, NOW, atlas_db, fixture_products
-from tests.test_prices import client
+from tests.test_prices import census_page, client
 
 YEAR = 2025
 CENSUS_KEY = "c" * 40
@@ -284,7 +284,7 @@ def test_census_keeps_every_code_when_none_names_the_product(tmp_path: Path, cen
     ("2831", "GUADELOUPE", "FR"), ("2839", "MARTINIQUE", "FR"), ("3170", "FRENCH GUIANA", "FR"),
     ("7904", "REUNION", "FR"), ("7881", "MAYOTTE", "FR"), ("4031", "SVALBARD AND JAN MAYEN", "NO"),
     ("6023", "COCOS (KEELING) ISLANDS", "AU"), ("6024", "CHRISTMAS ISLAND (IN THE INDIAN OCEAN)", "AU"),
-    ("6143", "TOKELAU", "NZ"), ("9800", "UNITED STATES MINOR OUTLYING ISLANDS", "US"),
+    ("6143", "TOKELAU", "NZ"),
     ("4280", "A NAME NOBODY WROTE", "DE")])
 def test_a_country_is_told_by_its_census_code(tmp_path: Path, census_key: None, number: str, name: str,
                                               iso2: str) -> None:
@@ -300,6 +300,16 @@ def test_two_census_codes_of_one_country_add_up(tmp_path: Path, census_key: None
     db = base(tmp_path)
     assert run(db, service(us_in=imports, us_out=exports)) == 2
     assert stored(db) == {("US", "FR", "import"): (2.5, 110, "USD"), ("US", "FR", "export"): (None, 110, "USD")}
+
+
+# American goods coming back: as with Eurostat's lines where the partner is the reporter, no trade between two countries.
+def test_the_united_states_is_never_its_own_partner(tmp_path: Path, census_key: None) -> None:
+    lines = [ten("1000", "UNITED STATES OF AMERICA", 40, 400),
+             ten("9800", "UNITED STATES MINOR OUTLYING ISLANDS", 5, 50), ten("5700", "CHINA", 10, 1000)]
+    missing: list[str] = []
+    db = base(tmp_path)
+    assert run(db, service(us_in=lines, us_out=lines), missing=missing) == 2
+    assert sorted(stored(db)) == [("US", "CN", "export"), ("US", "CN", "import")] and missing == []
 
 
 def test_a_code_missing_from_the_list_or_the_borders_is_said_and_never_stored(tmp_path: Path,
@@ -348,8 +358,8 @@ def test_a_source_that_fails_keeps_the_other_and_never_shows_the_key(
 
 
 @pytest.mark.parametrize("answer", [
-    httpx2.Response(200, text="<html><title>Missing Key</title></html>"),
-    httpx2.Response(200, text="<html><title>Invalid Key</title></html>"),
+    census_page("Missing Key"),
+    census_page("Invalid Key"),
     httpx2.Response(200, json=[["SURPRISE"], ["1"]]),
     httpx2.Response(200, json={"warning": "too large"}),
 ])
@@ -425,7 +435,7 @@ def test_a_refused_census_key_is_said_as_such(tmp_path: Path, census_key: None,
         if request.url.host == "ec.europa.eu":
             return httpx2.Response(200, json={"id": [], "size": [], "dimension": {}, "value": {}})
         if request.url.path == "/data/invalid_key.html":
-            return httpx2.Response(200, html="<html>\n<head>\n<title>Invalid Key</title>\n</head></html>")
+            return census_page("Invalid Key")
         return httpx2.Response(302, headers={"Location": "https://api.census.gov/data/invalid_key.html"})
 
     missing: list[str] = []

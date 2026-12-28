@@ -13,6 +13,7 @@ from goulot.cli import main as cli
 from goulot.db.connection import Database, get_setting, set_setting
 from goulot.security.secrets import get_secret, set_secret
 from goulot.settings import Settings
+from tests.test_prices import census_page
 
 TOKEN = "123456789:AAFakeTelegramTokenForTestsOnly_abcdefghij"
 
@@ -132,8 +133,8 @@ def test_setup_says_a_census_key_is_refused_in_french_only(settings: Settings, m
     from goulot.net.allowlist import Allowlist
     from goulot.net.client import build_client
 
-    page = "<html><head><title>Invalid Key</title></head></html>"
-    refusing = build_client(Allowlist(set()), transport=httpx2.MockTransport(lambda r: httpx2.Response(200, html=page)))
+    refusing = build_client(Allowlist(set()),
+                            transport=httpx2.MockTransport(lambda r: census_page("Invalid Key")))
     monkeypatch.setattr("goulot.net.client.build_client", lambda *_, **__: refusing)
     monkeypatch.setattr("goulot.net.allowlist.load_allowlist", lambda *_: Allowlist(set()))
     key = "FAKE" + "k" * 36

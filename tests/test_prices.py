@@ -107,7 +107,7 @@ def test_customs_prices_are_read_at_ten_digits_for_the_material_itself(ctx: AppC
     def handler(request: httpx2.Request) -> httpx2.Response:
         code = request.url.params["I_COMMODITY"]
         if "key" not in request.url.params:
-            return httpx2.Response(200, text="Missing Key $(document).ready(function () {")
+            return census_page("Missing Key")
         if code == "811292*":
             return httpx2.Response(200, json=census_rows(gallium))
         if code == "290511*":
@@ -297,11 +297,17 @@ def test_a_refused_key_is_told_from_a_refused_request() -> None:
     assert said("HTTP 500 : API_KEY_INVALID") == "refus du service (HTTP 500)"
 
 
+def census_page(title: str) -> httpx2.Response:
+    """The Census Bureau's page about a key, its first bytes as served (read on 27 December 2026)."""
+    head = (b'<html style="font-size: 14px;">\n\n<head>\n    <title>' + title.encode() + b'</title>\n'
+            b'    <link rel="icon" type="image/x-icon" href="favicon.ico">\n')
+    return httpx2.Response(200, content=head + b"</head>\n</html>\n", headers={"content-type": "text/html"})
+
+
 def test_a_key_the_census_bureau_refuses_is_said_as_such() -> None:
     key = "c" * 40
-    page = "<html>\n<head>\n<title>Invalid Key</title>\n</head></html>"
     with pytest.raises(sources.PriceSourceError) as caught:
-        sources.census_unit_prices(client(lambda r: httpx2.Response(200, html=page)), key, "811292", date(2025, 1, 1))
+        sources.census_unit_prices(client(lambda r: census_page("Invalid Key")), key, "811292", date(2025, 1, 1))
     assert str(caught.value) == "refused key"
     assert collect.status_of(caught.value) == "clé refusée (« ./bin/goulot setup »)"
 
