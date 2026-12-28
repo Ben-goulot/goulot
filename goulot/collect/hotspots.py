@@ -94,17 +94,20 @@ def fetch_traffic(client: httpx2.Client, since: date) -> list[tuple[str, str, st
     return out
 
 
-def update_traffic(conn: sqlite3.Connection, client: httpx2.Client, now: datetime) -> int:
-    """Daily: the days since the last one stored (3 years and 3 months the first time). Returns rows written."""
-    last = conn.execute("SELECT MAX(day) FROM chokepoint_traffic").fetchone()[0]
+def update_traffic(db: Database, client: httpx2.Client, now: datetime) -> int:
+    """Daily: the days since the last one stored (3 years and 3 months the first time). Returns rows written.
+    Downloaded before the transaction: PortWatch may ask to wait minutes, and the screens write too."""
+    with db.connect() as conn:
+        last = conn.execute("SELECT MAX(day) FROM chokepoint_traffic").fetchone()[0]
     if last and (now.date() - date.fromisoformat(last)).days < 1:
         return 0
     since = (date.fromisoformat(last) - timedelta(days=7) if last
              else now.date() - timedelta(days=365 * BASELINE_YEARS + BASELINE_GAP_DAYS + 30))
     rows = fetch_traffic(client, since)
-    conn.executemany("INSERT OR REPLACE INTO chokepoint_traffic VALUES (?, ?, ?, ?)", rows)
-    conn.execute("DELETE FROM chokepoint_traffic WHERE day < ?",
-                 ((now.date() - timedelta(days=365 * KEEP_YEARS)).isoformat(),))
+    with db.transaction() as conn:
+        conn.executemany("INSERT OR REPLACE INTO chokepoint_traffic VALUES (?, ?, ?, ?)", rows)
+        conn.execute("DELETE FROM chokepoint_traffic WHERE day < ?",
+                     ((now.date() - timedelta(days=365 * KEEP_YEARS)).isoformat(),))
     return len(rows)
 
 
@@ -279,8 +282,8 @@ def refresh(db: Database, http: httpx2.Client, now: datetime, fetched: dict[str,
             _replace(conn, "strait_news", news_hotspots(headlines, now), now)
     if enabled("imf_portwatch_chokepoints"):
         try:
+            update_traffic(db, http, now)
             with db.transaction() as conn:
-                update_traffic(conn, http, now)
                 _replace(conn, "strait_traffic", strait_hotspots(conn), now)
         except (httpx2.HTTPError, sources.SourceError, ValueError) as exc:
             log.warning("hotspots: portwatch history failed: %s", type(exc).__name__)

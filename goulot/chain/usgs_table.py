@@ -19,7 +19,7 @@ from typing import Any
 import httpx2
 
 from goulot.chain import crosscheck
-from goulot.db.connection import get_setting, set_setting
+from goulot.db.connection import Database, get_setting, set_setting
 from goulot.net.client import fetch
 
 log = logging.getLogger("goulot.chain.usgs")
@@ -101,9 +101,11 @@ def readable(client: httpx2.Client, url: str) -> bool:
     return bool(text) and any(crosscheck.usgs_production_shares(text or "", c, url) for c in PROBES)
 
 
-def check(conn: sqlite3.Connection, client: httpx2.Client, now: datetime) -> str:
-    """One weekly check. Returns « adopted », « not_published », « unreadable » or « failed » (French reason kept)."""
-    saved = json.loads(get_setting(conn, SETTING) or "{}")
+def check(db: Database, client: httpx2.Client, now: datetime) -> str:
+    """One weekly check. Returns « adopted », « not_published », « unreadable » or « failed » (French reason kept).
+    Downloaded before the transaction: a slow answer would keep the screens from writing."""
+    with db.connect() as conn:
+        saved = json.loads(get_setting(conn, SETTING) or "{}")
     year = now.year
     outcome, error = "not_published", ""
     try:
@@ -119,7 +121,8 @@ def check(conn: sqlite3.Connection, client: httpx2.Client, now: datetime) -> str
     except (httpx2.HTTPError, ValueError) as exc:
         outcome, error = "failed", str(exc)[:200] if isinstance(exc, ValueError) else type(exc).__name__
     saved.update({"checked_at": now.isoformat(timespec="seconds"), "error": error})
-    set_setting(conn, SETTING, json.dumps(saved, ensure_ascii=False))
+    with db.transaction() as conn:
+        set_setting(conn, SETTING, json.dumps(saved, ensure_ascii=False))
     if error:
         log.info("usgs table check: %s", outcome)
     return outcome
@@ -133,8 +136,7 @@ def tick(ctx: Any) -> str | None:
             return None
     http = ctx.http_client()
     try:
-        with ctx.db.transaction() as conn:
-            return check(conn, http, now)
+        return check(ctx.db, http, now)
     except Exception:
         log.exception("usgs table check crashed")
         return None

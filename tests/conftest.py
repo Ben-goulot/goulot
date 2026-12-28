@@ -3,9 +3,14 @@
 from __future__ import annotations
 
 import re
+import sqlite3
+import threading
 from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
+from typing import Any
 
+import httpx2
 import keyring
 import keyring.backend
 import pytest
@@ -14,6 +19,7 @@ from fastapi.testclient import TestClient
 
 from goulot.api.app import create_app
 from goulot.api.context import AppContext, build_context
+from goulot.db.connection import Database
 from goulot.security.clock import ManualClock
 from goulot.security.sessions import create_one_time_token
 from goulot.settings import Settings
@@ -60,6 +66,31 @@ def no_network(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(socket, "getaddrinfo", refuse)
     monkeypatch.setattr(socket, "create_connection", refuse)
+
+
+@pytest.fixture(autouse=True)
+def no_download_under_the_write_lock(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A request sent to a source or to the AI inside a transaction fails the test: SQLite has one writer, and every
+    screen of the app would answer « Erreur interne. » for as long as the download lasts (28 December 2026)."""
+    held = threading.local()
+    transaction, send = Database.transaction, httpx2.Client.send
+
+    @contextmanager
+    def watched(self: Database) -> Iterator[sqlite3.Connection]:
+        held.depth = getattr(held, "depth", 0) + 1
+        try:
+            with transaction(self) as conn:
+                yield conn
+        finally:
+            held.depth -= 1
+
+    def guarded(self: httpx2.Client, request: httpx2.Request, **kwargs: Any) -> httpx2.Response:
+        if getattr(held, "depth", 0) and not isinstance(self, TestClient):
+            raise AssertionError(f"request to {request.url.host} while the database is locked for writing")
+        return send(self, request, **kwargs)
+
+    monkeypatch.setattr(Database, "transaction", watched)
+    monkeypatch.setattr(httpx2.Client, "send", guarded)
 
 
 @pytest.fixture(autouse=True)

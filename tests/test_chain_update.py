@@ -445,8 +445,8 @@ def test_next_usgs_edition_is_adopted_once_it_reads(ctx: AppContext) -> None:
         assert not usgs_table.due(conn, datetime(2026, 11, 12, tzinfo=UTC))  # this year's table: nothing to do
         assert usgs_table.due(conn, feb)
     client, seen = scienceband(2027, LONG_CSV.encode("cp1252"))
-    with ctx.db.transaction() as conn:
-        assert usgs_table.check(conn, client, feb) == "adopted"
+    assert usgs_table.check(ctx.db, client, feb) == "adopted"
+    with ctx.db.connect() as conn:
         now_used = usgs_table.state(conn)
         assert now_used["year"] == 2027 and now_used["source"] == "app" and now_used["url"].endswith("__disk__x")
         assert not usgs_table.due(conn, feb + timedelta(days=30))
@@ -469,8 +469,8 @@ def test_usgs_edition_kept_when_missing_or_unreadable(ctx: AppContext) -> None:
         (scienceband(2027, b"", status=503)[0], "failed"),
     ]
     for client, expected in cases:
-        with ctx.db.transaction() as conn:
-            assert usgs_table.check(conn, client, jan) == expected
+        assert usgs_table.check(ctx.db, client, jan) == expected
+        with ctx.db.connect() as conn:
             kept = usgs_table.state(conn)
             assert kept["year"] == 2026 and kept["source"] == "config" and kept["error"]
             assert not usgs_table.due(conn, jan + timedelta(days=3))  # once a week

@@ -51,10 +51,10 @@ def portwatch_client(features: list[dict[str, Any]], seen: list[int] | None = No
 
 def test_long_closure_is_a_drop_and_steady_traffic_is_not(ctx: AppContext) -> None:
     seen: list[int] = []
-    with ctx.db.transaction() as conn:
-        assert hotspots.update_traffic(conn, portwatch_client(traffic(), seen), NOW) == 2600
+    assert hotspots.update_traffic(ctx.db, portwatch_client(traffic(), seen), NOW) == 2600
+    with ctx.db.connect() as conn:
         drops = hotspots.traffic_drops(conn)
-        assert hotspots.update_traffic(conn, portwatch_client([]), NOW) == 0  # once a day
+    assert hotspots.update_traffic(ctx.db, portwatch_client([]), NOW) == 0  # once a day
     assert seen == [0, 2000]  # read page by page
     (drop,) = drops
     assert drop["portname"] == "Strait of Hormuz" and drop["since"] == CLOSED_SINCE.isoformat()
@@ -75,8 +75,8 @@ def test_gdacs_orange_and_red_only() -> None:
 
 
 def test_a_failed_portwatch_answer_keeps_the_hot_spots(ctx: AppContext) -> None:
+    hotspots.update_traffic(ctx.db, portwatch_client(traffic()), NOW - timedelta(days=1))
     with ctx.db.transaction() as conn:
-        hotspots.update_traffic(conn, portwatch_client(traffic()), NOW - timedelta(days=1))
         hotspots._replace(conn, "strait_traffic", hotspots.strait_hotspots(conn), NOW)
     down = build_client(Allowlist({"services9.arcgis.com"}),
                         transport=httpx2.MockTransport(lambda r: httpx2.Response(503)))
@@ -115,7 +115,8 @@ def frozen_hormuz(ctx: AppContext) -> tuple[str, str]:
             "?, ?, 0.9, 2, 'confirmed', 3, ?)", (material_id, now, now, now))
         conn.execute("INSERT INTO event_links (event_id, material_id, node_key, supply_share_pct) "
                      "VALUES ('EVT-2026-10-24-0001', ?, 'route_hormuz', NULL)", (material_id,))
-        hotspots.update_traffic(conn, portwatch_client(traffic()), NOW)
+    hotspots.update_traffic(ctx.db, portwatch_client(traffic()), NOW)
+    with ctx.db.transaction() as conn:
         hotspots._replace(conn, "strait_traffic", hotspots.strait_hotspots(conn), NOW)
     return material_id, "EVT-2026-10-24-0001"
 
@@ -143,8 +144,8 @@ def test_hot_spots_do_not_change_the_verdict(client: TestClient, ctx: AppContext
     prepared(ctx)
     login(client, ctx)
     before = client.get("/api/markets").json()["materials"][0]["verdict"]
+    hotspots.update_traffic(ctx.db, portwatch_client(traffic()), NOW)
     with ctx.db.transaction() as conn:
-        hotspots.update_traffic(conn, portwatch_client(traffic()), NOW)
         hotspots._replace(conn, "strait_traffic", hotspots.strait_hotspots(conn), NOW)
     from goulot.pipeline import assess
 
