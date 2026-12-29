@@ -210,9 +210,14 @@ def _check_series(settings: Settings) -> None:
             print(f"  rang {c.rank} · {c.source} · {c.series} · {c.status} · {_dates(c)}")
 
 
+def _thousands(n: int) -> str:
+    """Thousands apart, as written in French."""
+    return f"{n:,}".replace(",", " ")
+
+
 def _several(n: int, one: str, several: str) -> str:
-    """For words that take their plural together; thousands apart, as written in French."""
-    return f"{n:,} {several if n > 1 else one}".replace(",", " ")
+    """For words that take their plural together."""
+    return f"{_thousands(n)} {several if n > 1 else one}"
 
 
 def _directory(settings: Settings, registry: str, country: str) -> None:
@@ -230,8 +235,7 @@ def _directory(settings: Settings, registry: str, country: str) -> None:
     with db.transaction() as conn:
         done = gazetteer.confirm_country(conn, registry, datetime.now(UTC))
     kept = _several(read.kept, "installation retenue", "installations retenues")
-    total = f"{read.read:,}".replace(",", " ")
-    line = f"{country} : {kept} sur {total} ; "
+    line = f"{country} : {kept} sur {_thousands(read.read)} ; "
     if done.sites:
         line += (f"{_several(done.confirmed, 'site confirmé', 'sites confirmés')}, "
                  f"{_several(done.precised, 'position précisée', 'positions précisées')}")
@@ -271,10 +275,9 @@ def _us_volumes(settings: Settings, db: Database) -> None:
     if read is None:
         print("Volumes américains : aucun produit de la liste n'est suivi.")
         return
-    published = f"{read.published:,}".replace(",", " ")
     print(f"Volumes américains (CDR {read.folder}, année {read.year}) : "
           f"{_several(read.products, 'produit', 'produits')}, {_several(read.plants, 'usine', 'usines')} dont "
-          f"{published} avec un volume publié ; {_several(read.created, 'nouvelle', 'nouvelles')}.")
+          f"{_thousands(read.published)} avec un volume publié ; {_several(read.created, 'nouvelle', 'nouvelles')}.")
     aside = [(read.secret, "déclaration sans usine nommée", "déclarations sans usine nommée"),
              (read.unreadable, "volume illisible", "volumes illisibles"),
              (read.other_source, "volume déjà donné par une autre source", "volumes déjà donnés par une autre source")]

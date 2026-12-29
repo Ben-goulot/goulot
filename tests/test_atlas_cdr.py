@@ -10,6 +10,7 @@ import socket
 from collections.abc import Sequence
 from dataclasses import replace
 from datetime import timedelta
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -17,7 +18,7 @@ import httpx2
 import pytest
 
 from goulot.atlas import checks, shares, store
-from goulot.atlas.registries import RegistryError, us_cdr
+from goulot.atlas.registries import RegistryError, us_cdr, us_epa
 from goulot.atlas.registries.us_cdr import CdrReport, import_cdr, read_cdr
 from goulot.cli import atlas as atlas_cli
 from goulot.cli import main as cli
@@ -464,20 +465,22 @@ def test_cdr_broken_text_is_said(tmp_path: Path) -> None:
 
 
 # --- the command and the network ------------------------------------------------------------------------------------
-def refusing(request: httpx2.Request) -> httpx2.Response:
+def refusing(status: int, request: httpx2.Request) -> httpx2.Response:
     assert request.url.host == "data.epa.gov", request.url
-    return httpx2.Response(403)
+    return httpx2.Response(status)
 
 
-def command(settings: Settings, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> str:
-    """`atlas registries --country us` with a TRI that fails for every product."""
+def command(settings: Settings, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+            status: int = 403, followed: tuple[str, ...] = ("methanol",)) -> str:
+    """`atlas registries --country us` with a TRI that answers `status` for every product it follows."""
     settings.atlas_dir.mkdir(parents=True, exist_ok=True)
     with store.open_db(settings, create=True).transaction() as conn:
-        listed = [replace(p, registries={"cdr": METHANOL, "tri": "0000001"} if p.key == "methanol" else {})
+        listed = [replace(p, registries={**({"tri": "0000001"} if p.key in followed else {}),
+                                         **({"cdr": METHANOL} if p.key == "methanol" else {})})
                   for p in fixture_products()]
         store.sync_products(conn, listed, NOW)
     monkeypatch.setattr(cli, "load_settings", lambda: settings)
-    monkeypatch.setattr(atlas_cli, "build_client", lambda allowlist: client(refusing))
+    monkeypatch.setattr(atlas_cli, "build_client", lambda allowlist: client(partial(refusing, status)))
     cli.main(["atlas", "registries", "--country", "us"])
     return capsys.readouterr().out
 
@@ -582,3 +585,52 @@ def test_cdr_town_placement_moves_nothing_the_second_time(tmp_path: Path) -> Non
     write(tmp_path, [line("1", **NOWHERE), neighbour("2", "29.01000")])
     import_cdr(db, tmp_path, LATER)
     assert content(db) == before
+
+
+# --- the nearest, another archive, a TRI that stops --------------------------------------------------------------
+def test_cdr_nearest_program_number_takes_the_site(tmp_path: Path) -> None:
+    db = base(tmp_path)
+    near = known(db, name="Holding works", operator="Example Holding", lat=29.25, lon=-95.21)
+    further = {"SITE LATITUDE": "29.28000", "SITE LONGITUDE": "-95.21000"}
+    nearer = {"SITE LATITUDE": "29.25010", "SITE LONGITUDE": "-95.21000"}
+    report = run(db, tmp_path, line("1", "2,000,000", **further), line("2", **nearer))
+    assert (report.plants, report.created) == (2, 1)
+    assert [numbers(s)["cdr"] for s in sites(db)] == ["2", "1"]
+    assert {c["site_id"]: c["value"] for c in capacities(db)} == {near: 453.6, sites(db)[1]["id"]: 907.2}
+
+
+def test_cdr_unknown_distance_comes_after_a_known_one(tmp_path: Path) -> None:
+    db = base(tmp_path)
+    known(db, name="Holding works", operator="Example Holding", lat=29.25, lon=-95.21)
+    with db.transaction() as conn:
+        conn.execute("UPDATE atlas_sites SET city = 'Port Example'")
+        add_test_capacity(conn, 1, 1, "t/y")
+    nowhere = {"SITE LATITUDE": "0.0", "SITE LONGITUDE": "0.0", "SITE CITY": "Port Example"}
+    elsewhere = {"SITE CITY": "Far Town", "SITE LATITUDE": "29.28000"}
+    run(db, tmp_path, line("1", **nowhere), line("2", **elsewhere))
+    assert [numbers(s)["cdr"] for s in sites(db)] == ["2", "1"]
+
+
+@pytest.mark.parametrize(("folder", "words"), [
+    ("sources", "dossier « sources/cdr-2024 » absent"),
+    ("sources/cdr-2024", r"Manufacture-Import Information\.csv » absent"),
+])
+def test_cdr_another_archive_is_nobodys_business(tmp_path: Path, folder: str, words: str) -> None:
+    db = base(tmp_path)
+    (tmp_path / folder).mkdir(parents=True)
+    (tmp_path / folder / "holiday-pictures.zip").write_bytes(b"PK")
+    with pytest.raises(RegistryError, match=words):
+        run(db, tmp_path)
+    (tmp_path / folder / "2024-CDR-Example.ZIP").write_bytes(b"PK")
+    with pytest.raises(RegistryError, match="double-cliquez"):
+        run(db, tmp_path)
+
+
+def test_cdr_is_read_after_a_tri_that_stops(settings: Settings, monkeypatch: pytest.MonkeyPatch,
+                                            capsys: pytest.CaptureFixture[str]) -> None:
+    monkeypatch.setattr(us_epa, "PAUSE_S", 0.0)
+    monkeypatch.setattr(us_epa, "RETRY_WAIT_S", 0.0)
+    write(settings.atlas_dir, [line()])
+    out = command(settings, monkeypatch, capsys, status=503, followed=("methanol", "ammonia", "caustic_soda"))
+    assert us_epa.SILENT in out
+    assert out.index(us_epa.SILENT) < out.index("Volumes américains (CDR 2024")

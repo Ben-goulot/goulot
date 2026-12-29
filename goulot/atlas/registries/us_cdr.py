@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import csv
 import json
+import math
 import re
 import statistics
 from collections.abc import Collection, Iterator
@@ -103,6 +104,11 @@ def _unreadable(reason: str) -> RegistryError:
     return RegistryError(f"Volumes américains : fichier non reconnu ({reason}), l'import continue sans eux.")
 
 
+def _left_zipped(path: Path) -> bool:
+    """The EPA's archive as it came. Another archive of the folder is nobody's business."""
+    return path.suffix.lower() == ".zip" and "cdr" in path.name.lower()
+
+
 def _cdr_folder(atlas_dir: Path) -> tuple[int, Path]:
     """The most recent `sources/cdr-<year>`."""
     sources = atlas_dir / "sources"
@@ -110,7 +116,7 @@ def _cdr_folder(atlas_dir: Path) -> tuple[int, Path]:
                    if (named := re.fullmatch("cdr-([0-9]{4})", path.name)) and path.is_dir())
     if found:
         return found[-1]
-    if any(path.suffix.lower() == ".zip" for path in sources.glob("*")):
+    if any(map(_left_zipped, sources.glob("*"))):
         raise RegistryError(ZIPPED)
     raise RegistryError(f"Volumes américains : dossier « {EXPECTED} » absent, l'import continue sans eux.")
 
@@ -125,7 +131,7 @@ def _data_file(folder: Path) -> Path:
         return found[0]
     if found:
         raise _unreadable("plusieurs fichiers « Manufacture-Import Information.csv »")
-    if any(path.suffix.lower() == ".zip" for path in [*folder.rglob("*"), *folder.parent.glob("*")]):
+    if any(map(_left_zipped, [*folder.rglob("*"), *folder.parent.glob("*")])):
         raise RegistryError(ZIPPED)
     raise _unreadable("fichier « Manufacture-Import Information.csv » absent")
 
@@ -290,6 +296,14 @@ def _view(plant: _Plant) -> checks.SiteView:
         products=frozenset(plant.products))
 
 
+def _km(plant: _Plant, site: checks.SiteView) -> float:
+    """Infinite when either has no position."""
+    lat, lon = plant.facility.lat, plant.facility.lon
+    if lat is None or lon is None or site.lat is None or site.lon is None:
+        return math.inf
+    return great_circle_km(lat, lon, site.lat, site.lon)
+
+
 def _match(conn: Connection, plants: dict[str, _Plant]) -> dict[str, int]:
     """Program number -> known site, decided for the whole file before anything is written: by that number, then by
     the facility number, then as the one probable duplicate. A site receives one program number only."""
@@ -325,6 +339,7 @@ def _match(conn: Connection, plants: dict[str, _Plant]) -> dict[str, int]:
         # Alone to ask, it takes the first one; several strangers, and nothing tells whose site it is.
         if len(left) == 1 and (sites := under()):
             give(left[0], sites[0].id)
+    claims: dict[int, list[str]] = {}  # site -> the numbers that have it as their only probable duplicate
     for number in order:
         if number in found:
             continue
@@ -332,7 +347,10 @@ def _match(conn: Connection, plants: dict[str, _Plant]) -> dict[str, int]:
         alike = [v for v in free.values()
                  if v.country_iso2 == mine.country_iso2 and checks.duplicate_reason(mine, v)]
         if len(alike) == 1:
-            give(number, alike[0].id)
+            claims.setdefault(alike[0].id, []).append(number)
+    for site_id, asking in claims.items():  # the nearest takes it, then the order of the numbers
+        claimed = free[site_id]
+        give(min(asking, key=lambda number: (_km(plants[number], claimed), number)), site_id)
     return found
 
 

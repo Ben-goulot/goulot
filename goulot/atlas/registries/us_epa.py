@@ -358,7 +358,8 @@ def same_owner(names: Sequence[str | None], others: Sequence[str | None], countr
 
 def _site_under_facility_number(conn: Connection, facility: RegistryFacility) -> int | None:
     """For a plant whose TRI number no site has: the site of its country under the same facility number, without a
-    TRI number of its own. Of several, the lowest of the same company; two companies may share a facility number."""
+    TRI number of its own, the lowest of the same company. A facility number alone is not enough, even for a single
+    site: two companies share one, and the checks then show the two as probable duplicates."""
     if not facility.frs_id:
         return None
     country = country_of(facility.state)
@@ -367,8 +368,6 @@ def _site_under_facility_number(conn: Connection, facility: RegistryFacility) ->
     found = [conn.execute("SELECT * FROM atlas_sites WHERE id = ?", (head,)).fetchone() for head in sorted(heads)]
     free = [site for site in found
             if site["country_iso2"] == country and "tri" not in json.loads(site["registry_ids_json"])]
-    if len(free) == 1:
-        return int(free[0]["id"])
     mine = (facility.parent, facility.foreign_parent, facility.name)
     return next((int(site["id"]) for site in free
                  if same_owner(mine, (site["operator"], site["group_name"], site["name"]), country)), None)

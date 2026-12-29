@@ -14,8 +14,8 @@ from typing import Any
 import httpx2
 import pytest
 
+from goulot.atlas import checks, store
 from goulot.atlas import export as atlas_export
-from goulot.atlas import store
 from goulot.atlas.products import load_products
 from goulot.atlas.registries import ImportReport, RegistryError, us_epa
 from goulot.atlas.registries.us_epa import fetch_facility, fetch_tri_producers, import_us
@@ -733,7 +733,7 @@ def numbers(db: Database) -> list[str | None]:
 
 def test_tri_finds_a_site_by_its_facility_number(tmp_path: Path) -> None:
     db = base(tmp_path)
-    site_id = under_frs(db, "Known by the CDR", "Unrelated Partners", cdr="1001")
+    site_id = under_frs(db, "Known by the CDR", "Example Holding", cdr="1001")
     with db.transaction() as conn:
         add_test_capacity(conn, site_id, 453.6, "t/y", year=2023, basis="production")
     assert run(db, one_plant()) == ImportReport(completed=1, capacities=1)
@@ -770,7 +770,26 @@ def test_tri_merged_site_under_the_facility_number_stands_for_the_kept_one(tmp_p
     db = base(tmp_path)
     twin = under_frs(db, "Twin", cdr="1001")
     with db.transaction() as conn:
-        kept = add_test_site(conn, name="Kept", country="US")
+        kept = add_test_site(conn, name="Kept", operator="Example Holding", country="US")
         conn.execute("UPDATE atlas_sites SET merged_into = ? WHERE id = ?", (kept, twin))
     assert run(db, one_plant()) == ImportReport(completed=1, capacities=1)
     assert numbers(db) == [None, ONE] and capacities(db)[0]["site_id"] == kept
+
+
+def test_tri_facility_number_alone_never_gives_a_plant_to_another_company(tmp_path: Path) -> None:
+    db = base(tmp_path)
+    theirs = under_frs(db, "Sample Works", "Sample Industries", cdr="1001")
+    with db.transaction() as conn:
+        add_test_capacity(conn, theirs, 453.6, "t/y", year=2023, basis="production")
+    before = sites(db)[0]
+    assert run(db, one_plant()) == ImportReport(created=1, capacities=1)
+    assert sites(db)[0] == before and numbers(db) == [None, ONE]
+    mine = sites(db)[1]["id"]
+    assert [c["site_id"] for c in capacities(db)] == [theirs, mine]
+    with db.transaction() as conn:
+        assert checks.run_checks(conn, None, NOW).duplicates == ((theirs, mine, "registry_id"),)
+    other = record(TWO, standardized_parent_company="SAMPLE INDUSTRIES", facility_name="SAMPLE WORKS")
+    run(db, Epa({(METHANOL, YEAR): [form(), form(TWO)]}, [record(), other]), now=LATER)
+    assert numbers(db) == [TWO, ONE] and len(sites(db)) == 2
+    with db.transaction() as conn:
+        assert checks.run_checks(conn, None, NOW).duplicates == ()
