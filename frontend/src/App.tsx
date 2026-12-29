@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError, exchange, hasVaultToken, loadSession, setVaultToken, type VaultStatus } from "./api";
 import { assertionToJson, creationOptions, parseFragment, registrationToJson, requestOptions } from "./webauthn";
+import { AtlasReview } from "./atlas/AtlasReview";
 import { AddMaterial } from "./chain/AddMaterial";
 import { ChainView } from "./chain/ChainView";
 import { Compliance } from "./compliance/Compliance";
@@ -250,6 +251,7 @@ export default function App() {
           <>
             <WatchSettings />
             <WatchHealth />
+            <AtlasReview />
             <SystemSettings />
             <VaultPage status={status} grant={grant} refresh={refresh} onUnlock={unlock} setMessage={setMessage} />
             <Secrets />

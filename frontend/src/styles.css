@@ -477,3 +477,15 @@ nav .tab { white-space: nowrap; }
 .card.legal li + li {
   margin-top: 0.35rem;
 }
+
+/* Weekly review of the world map (Réglages): the card, its map beside on a wide screen, under it on a phone. */
+.atlas-card { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 16px; align-items: start; }
+.atlas-text { min-width: 0; overflow-wrap: anywhere; }
+.atlas-text h3 { margin-top: 0; }
+.atlas-marker { display: flex; }
+.atlas-map { width: 100%; height: 260px; border-radius: 8px; overflow: hidden; }
+.atlas-url { overflow-wrap: anywhere; min-width: 0; flex: 1 1 240px; user-select: all; }
+.atlas-wrong { display: grid; gap: 10px; }
+.atlas-wrong .measures { margin: 0; }
+.atlas-notices { margin: 16px 0 0; gap: 2px; font-size: 0.72rem; }
+@media (max-width: 760px) { .atlas-card { grid-template-columns: 1fr; } }
