@@ -190,11 +190,10 @@ def _test_price_key(settings: Settings, name: str, key: str) -> None:
     """One small request with the key just typed (a few days of Brent, one month of customs data)."""
     from datetime import date, timedelta
 
-    import httpx2
-
     from goulot.net.allowlist import load_allowlist
     from goulot.net.client import build_client
     from goulot.prices import sources
+    from goulot.prices.collect import status_of
 
     client = build_client(load_allowlist(settings.config_dir))
     try:
@@ -203,16 +202,17 @@ def _test_price_key(settings: Settings, name: str, key: str) -> None:
         else:
             sources.census_unit_prices(client, key, "811292", date(date.today().year - 1, 1, 1))
         print(f"  Test : clé acceptée par l'API {PRICE_KEY_TESTS[name]} ({len(key)} caractères).")
-    except sources.PriceSourceError as exc:
-        if name == "eia" and "API_KEY_" not in str(exc):  # how its gateway names a key it refuses
-            print(f"  Test impossible pour l'instant : l'EIA n'a pas servi la demande ({exc}), mais la clé n'est pas "
+    except Exception as exc:  # whatever the service sends
+        why = status_of(exc)  # a few words of our own, never the service's
+        if why.startswith(("clé refusée", "clé absente")):
+            print(f"  Test : clé refusée ou inactive. Longueur saisie : {len(key)} caractères. Vérifiez le lien "
+                  "d'activation de l'e-mail, puis relancez « ./bin/goulot setup » et collez-la de nouveau.")
+        elif name == "eia" and why == "refus du service (HTTP 403)":  # its firewall, once the key is accepted
+            print(f"  Test impossible pour l'instant : l'EIA n'a pas servi la demande ({why}), mais la clé n'est pas "
                   "en cause ; elle est enregistrée.")
         else:
-            said = "" if str(exc) == "refused key" else f" ({exc})"  # our own English words say nothing to the user
-            print(f"  Test : clé refusée ou inactive{said}. Longueur saisie : {len(key)} caractères. Vérifiez le "
-                  "lien d'activation de l'e-mail, puis relancez « ./bin/goulot setup » et collez-la de nouveau.")
-    except httpx2.HTTPError as exc:
-        print(f"  Test impossible pour l'instant ({type(exc).__name__}) ; la clé est enregistrée.")
+            print(f"  Test impossible pour l'instant ({why}) : la clé n'a pas pu être essayée ; elle est "
+                  "enregistrée.")
     finally:
         client.close()
 
