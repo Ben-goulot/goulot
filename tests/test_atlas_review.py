@@ -369,7 +369,7 @@ def test_rereview_batch_closes_once_every_site_is_ok(tmp_path: Path) -> None:
         assert state(db, one) == "rereview"
     answer(db, card(db, three, "2026-W53"), "unsure", hours=202)
     assert state(db, one) == "rereview"
-    assert draw(db, "2027-W01")[0] == three  # the only one never judged: ahead of the two found right
+    assert three in draw(db, "2027-W01")
     answer(db, card(db, three, "2027-W01"), "ok", hours=400)
     assert state(db, one) == "reviewed"
     # from their sources again: an official one gives « high »
@@ -856,3 +856,16 @@ def test_reviewed_then_unsure_goes_to_the_back_of_the_reviewed_sites(tmp_path: P
     assert second != first and draw(db, "2026-W51", 1) == [first]
     answer(db, card(db, first, "2026-W51"), "unsure")
     assert draw(db, "2026-W52") == [second, first]
+
+
+def test_a_site_asked_goes_to_the_back_of_the_queue(tmp_path: Path) -> None:
+    """Twelve sites read by an AI and thirty of a registry, five weeks of « je ne sais pas »."""
+    db = atlas_db(tmp_path)
+    read = sites(db, 12)
+    with db.transaction() as conn:
+        conn.execute("UPDATE atlas_batches SET kind = 'research'")
+    everyone = {*read, *declared_sites(db, 30)}
+    weeks = [draw_and_say_unsure(db, f"2027-W{n:02d}", hours=200 * n) for n in range(1, 6)]
+    seen = set().union(*weeks[:4])
+    assert len(everyone) == 42 and len(seen) == 40  # no site twice while another was never asked
+    assert weeks[4] >= everyone - seen and weeks[4] - (everyone - seen) <= weeks[0]

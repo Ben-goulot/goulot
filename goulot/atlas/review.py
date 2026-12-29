@@ -81,9 +81,8 @@ def _owed(conn: Connection, batch_id: int, drawable: set[int]) -> set[int]:
 
 def _ranked(conn: Connection, week: str) -> list[int]:
     """Every drawable site, in the order of the week's draw: those of a batch to read again not asked since its error,
-    then those never reviewed (a figure out of line never asked about first), then those reviewed, the longest ago
-    answered first. « Je ne sais pas » is not a review, but it is an answer: it never keeps a site ahead, or the same
-    ones would come back every week."""
+    then those never asked (a figure out of line first), then those already asked, the longest ago first. An answer,
+    whatever it is, sends a site to the back of the queue, or the same ones would come back every week."""
     drawable = _drawable(conn)
     owed: set[int] = set()
     for row in conn.execute("SELECT id FROM atlas_batches WHERE review_state = 'rereview'").fetchall():
@@ -91,10 +90,8 @@ def _ranked(conn: Connection, week: str) -> list[int]:
             "SELECT site_id FROM atlas_reviews WHERE verdict IS NOT NULL AND answered_at > ?",
             (_last_error(conn, row[0]),))}
         owed |= _owed(conn, row[0], drawable) - asked
-    answered = {r[0] for r in conn.execute("SELECT site_id FROM atlas_reviews WHERE verdict IS NOT NULL")}
-    reviewed = dict(conn.execute(  # the week of the last answer of each site judged once at least
-        "SELECT site_id, MAX(week) FROM atlas_reviews WHERE verdict IS NOT NULL GROUP BY site_id "
-        "HAVING SUM(verdict <> 'unsure') > 0").fetchall())
+    last_asked = dict(conn.execute(  # site -> the week of its last answer
+        "SELECT site_id, MAX(week) FROM atlas_reviews WHERE verdict IS NOT NULL GROUP BY site_id").fetchall())
     kinds = dict(conn.execute(
         "SELECT s.id, b.kind FROM atlas_sites s JOIN atlas_batches b ON b.id = s.batch_id").fetchall())
     with_volume = {row[0] for row in conn.execute(
@@ -108,9 +105,9 @@ def _ranked(conn: Connection, week: str) -> list[int]:
         order = hashlib.sha256(f"{week}:{site}".encode()).hexdigest()
         if site in owed:
             return 0, "", order
-        if site in reviewed:
-            return 2, reviewed[site], order
-        if site in odd_sites and site not in answered:
+        if site in last_asked:
+            return 2, last_asked[site], order
+        if site in odd_sites:
             return 1, "0", order
         return 1, "1" if kinds[site] in READ_KINDS else "2" if site in with_volume else "3", order
 
