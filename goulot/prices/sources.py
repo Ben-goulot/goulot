@@ -3,7 +3,7 @@
 Each reader returns `(day, value)` points, or `(day, value, volume)` for customs data. Keys never sit in a log:
 EIA and Census put them in the query string (redacted by the log filter), BLS in the POST body.
 Not wired yet: the Chinese exchanges and the NBS ten-day prices (pages to check from the Mac), and the World Bank
-monthly file (an .xlsx is a ZIP archive, and no archive from a source is decompressed: docs/SECURITY.md, threat 11).
+monthly file (an .xlsx workbook: `goulot.net.xlsx` may read it, docs/SECURITY.md, threat 11, but nothing fetches it).
 """
 
 from __future__ import annotations

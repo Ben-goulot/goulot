@@ -18,7 +18,7 @@ Hors de portée : un logiciel malveillant qui tourne déjà sous le compte macOS
 | 8 | Lien piégé dans une alerte | un article injecte une adresse d'hameçonnage | aucune URL cliquable écrite par un modèle ; dans les alertes et tout texte venu d'un article ou d'un modèle, URL, domaines et adresses e-mail neutralisés (`exemple[.]com`, `hxxps://`) ; aperçus de liens Telegram désactivés | `test_alert_links_defanged` |
 | 9 | Fuite des données d'achat | stock, délai ou prix envoyés à l'IA | constructeurs de prompts à liste blanche de champs ; `inputs_json` des verdicts jamais transmis ; la synthèse et l'analyste de la matière ne reçoivent que le verdict marché et les événements publics | `test_no_user_data_in_prompts` |
 | 10 | SSRF et sorties abusives | un flux redirige vers une adresse interne | client HTTP unique, aussi passé au SDK Anthropic : liste blanche de domaines, HTTPS, vérification des certificats, blocage des plages privées, de bouclage et link-local après résolution DNS, redirections contrôlées, 10 Mo au plus, délais de 10 s à la connexion et 30 s à la lecture | `test_outbound_allowlist`, `test_private_ip_blocked`, `test_sdk_uses_allowlist_transport` |
-| 11 | Fichiers piégés | XXE, « billion laughs », réponse énorme | `defusedxml` pour tout XML ; limites de taille ; aucune décompression d'archive venant des sources | `test_xml_bombs_rejected` |
+| 11 | Fichiers piégés | XXE, « billion laughs », réponse énorme | `defusedxml` pour tout XML ; limites de taille ; aucune décompression d'archive venant des sources, sauf les classeurs `.xlsx` de deux sources (voir « Classeurs Excel ») | `test_xml_bombs_rejected`, `tests/security/test_xlsx_reader.py` |
 | 12 | Vol de secrets | une clé apparaît dans un journal ou dans git | trousseau macOS ; filtre d'expurgation des journaux ; l'API ne renvoie jamais une valeur secrète, seulement « configuré » ; `.gitignore` ; `gitleaks` en pré-commit et en CI | `test_no_secret_in_responses`, `test_log_redaction` |
 | 13 | Dépense abusive | clé volée ou boucle d'appels | compteur par appel, plafonds, disjoncteur ; clé API dans un espace de travail Anthropic dédié, avec sa limite de dépense | `test_budget_cap_modes`, `test_circuit_breaker` |
 | 14 | Dépendance compromise | une version malveillante d'une bibliothèque | dépendances minimales et liste approuvée vérifiée en CI ; empreintes figées (`uv sync --locked`, `npm ci --ignore-scripts`) ; Dependabot avec 7 jours de recul ; `pip-audit`, `npm audit` ; build sans secret ; signature dans un job isolé après approbation ; actions épinglées par empreinte | CI, `test_dependencies_allowlist` |
@@ -104,11 +104,24 @@ Fonctionnement : `docs/SPEC.md`, section 11. Contrôles obligatoires :
 
 ### Réseau sortant
 
-- Liste blanche : domaines de `config/sources.yaml`, plus `api.anthropic.com`, `api.telegram.org`, le serveur SMTP choisi, `api.github.com`, `github.com` et l'hôte des fichiers de release de GitHub (pour l'updater), et `tiles.openfreemap.org` (pour le navigateur uniquement). Les imports de la carte mondiale ont leur propre liste (`sources` de `config/atlas.yaml`), ouverte à leurs seules commandes, qui n'ajoute rien à celle de la veille. Les volumes américains de la carte (CDR) sont lus dans un fichier que l'utilisateur a téléchargé et décompressé lui-même : aucune requête ne part pour eux, et l'app n'ouvre pas d'archive.
+- Liste blanche : domaines de `config/sources.yaml`, plus `api.anthropic.com`, `api.telegram.org`, le serveur SMTP choisi, `api.github.com`, `github.com` et l'hôte des fichiers de release de GitHub (pour l'updater), et `tiles.openfreemap.org` (pour le navigateur uniquement). Les imports de la carte mondiale ont leur propre liste (`sources` de `config/atlas.yaml`), ouverte à leurs seules commandes, qui n'ajoute rien à celle de la veille. Les volumes américains de la carte (CDR) sont lus dans un fichier que l'utilisateur a téléchargé et décompressé lui-même : aucune requête ne part pour eux, et l'app n'ouvre pas leur archive.
 - Le SDK Anthropic reçoit un client `httpx` construit sur le même transport à liste blanche (`http_client=`). Aucune bibliothèque qui fait ses propres appels réseau (comme `yfinance` ou `akshare`) : les sources de prix sont appelées directement par le client maison.
 - Tout nouveau domaine, par exemple le flux d'un producteur proposé à la reconstruction, n'entre dans la liste qu'après accord de l'utilisateur dans Réglages > Sources.
 - Deux exceptions : l'envoi des e-mails d'alerte (SMTP en TLS vers le serveur choisi, avec les mêmes contrôles DNS et d'adresses privées), et `uv sync --locked --no-build` de l'updater vers PyPI, limité aux wheels dont l'empreinte figure dans le `uv.lock` signé.
 - User-Agent explicite avec une adresse de contact (sauf pour l'EIA, dont le pare-feu refuse le nom de l'app : la clé y dit qui demande) ; respect des conditions d'utilisation et des limites de débit de chaque source ; cache local pour éviter les appels répétés.
+
+### Classeurs Excel
+
+Un `.xlsx` est une archive. Une exception à la menace 11 est faite pour deux sources qui ne publient pas d'autre format, marquées `archive: xlsx` dans `config/atlas.yaml` : `gem` (Global Energy Monitor, fichier téléchargé par l'utilisateur) et `world_bank_pink_sheet` (Banque mondiale, pas encore branchée). Toute autre source est refusée. Le lecteur est `goulot/net/xlsx.py`.
+
+- Il lit en mémoire, n'écrit rien, n'appelle rien et ne calcule aucune formule (seule la valeur enregistrée est lue).
+- Refusé avant toute lecture : ce qui n'est pas un zip ; plus de 500 fichiers ; un fichier chiffré ; deux fichiers du même nom ; un chemin absolu, avec `..`, barre oblique inverse ou lettre de lecteur ; des macros (`vbaProject.bin`) ; un lien externe ou un objet incorporé ; une archive dans l'archive ; une compression autre que « deflate », seule à pouvoir être défaite par petits morceaux.
+- Tailles mesurées en décompressant, jamais lues dans les en-têtes : 50 Mo au plus, et 100 fois la taille du fichier reçu.
+- Seuls le classeur, ses relations, ses textes partagés et ses feuilles sont ouverts, sans DTD ni entité, élément par élément ; une relation externe est refusée.
+- Ce qui ferait grossir la mémoire est borné : 1 000 colonnes et 300 000 lignes par feuille, 5 millions de cellules par classeur, 50 niveaux et 1 000 noms différents par document XML, 1 Mo pour une balise.
+- Un message d'erreur ne répète jamais un contenu du fichier.
+
+Tests (`tests/security/test_xlsx_reader.py`) : `test_only_two_sources_may_send_xlsx`, `test_zip_bomb_refused`, `test_path_traversal_refused`, `test_xml_entity_bomb_refused`, `test_macro_or_external_link_workbook_refused`, `test_nested_archive_refused`, `test_error_message_never_repeats_a_content_of_the_file` et ceux des autres refus.
 
 ### Fichiers et données
 

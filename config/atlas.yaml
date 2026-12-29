@@ -57,6 +57,13 @@ sources:
   # requête ne part pour eux.
   - {id: epa_cdr, publisher: "US EPA, Chemical Data Reporting", hosts: [],
      url: "https://www.epa.gov/chemical-data-reporting/access-cdr-data", licence: "domaine public (États-Unis)"}
+  # Classeurs Excel : deux sources seulement peuvent en envoyer (« archive: xlsx », docs/SECURITY.md, menace 11).
+  # Sans hôte, aucune requête ne part : l'utilisateur télécharge lui-même l'inventaire, et la Banque mondiale n'est pas
+  # encore branchée.
+  - {id: gem, publisher: "Global Energy Monitor", hosts: [], archive: xlsx, licence: "CC BY 4.0",
+     attribution: "Source : Global Energy Monitor, CC BY 4.0."}
+  - {id: world_bank_pink_sheet, publisher: "Banque mondiale, prix des matières premières", hosts: [], archive: xlsx,
+     licence: "à vérifier avant de brancher la série"}
   # Répertoires d'installations : ils confirment et placent un site, sans dire ce qu'il fabrique. Une ligne est gardée
   # si son code d'activité commence par un de ceux de la liste et si sa dernière déclaration date de since_year au moins.
   - id: npri
