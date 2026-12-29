@@ -634,3 +634,29 @@ def test_cdr_is_read_after_a_tri_that_stops(settings: Settings, monkeypatch: pyt
     out = command(settings, monkeypatch, capsys, status=503, followed=("methanol", "ammonia", "caustic_soda"))
     assert us_epa.SILENT in out
     assert out.index(us_epa.SILENT) < out.index("Volumes américains (CDR 2024")
+
+
+# --- the two plant names ------------------------------------------------------------------------------------------
+def named_site(tmp_path: Path, *, lat: float = 29.2546, product: str = "methanol") -> tuple[Database, CdrReport]:
+    """A known site with the plant's name, written under another owner, then the import."""
+    db = base(tmp_path)
+    with db.transaction() as conn:
+        site_id = add_test_site(conn, name="Sample Harbor Works", operator="Unrelated Partners", country="US",
+                                lat=lat, lon=-95.21034, product=product)
+        add_test_capacity(conn, site_id, 1, "t/y", product=product)
+    return db, run(db, tmp_path, line(**{"SITE NAME": "Sample Harbor Works"}))
+
+
+def test_cdr_plant_name_finds_the_site_of_another_owner(tmp_path: Path) -> None:
+    db, report = named_site(tmp_path / "near")
+    assert (report.created, numbers(sites(db)[0])["cdr"]) == (0, "1001")
+    for name, far in (("far", {"lat": 29.3045}), ("other", {"product": "ammonia"})):
+        db, report = named_site(tmp_path / name, **far)  # type: ignore[arg-type]
+        assert (report.created, len(sites(db))) == (1, 2), name
+
+
+def test_checks_do_not_read_the_plant_names() -> None:
+    a, b = (checks.SiteView(id=n, name="Sample Harbor Works", operator=owner, country_iso2="US", lat=29.25, lon=-95.21,
+                            products=frozenset({"methanol"}))
+            for n, owner in enumerate(("Unrelated Partners", "Example Holding"), 1))
+    assert checks.find_duplicates([a, b]) == []

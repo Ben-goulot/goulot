@@ -11,7 +11,7 @@ from dataclasses import dataclass, replace
 from sqlite3 import Connection, Row
 from typing import Any
 
-from goulot.atlas.plants import plant_heads
+from goulot.atlas.plants import counted_sites, plant_heads
 from goulot.atlas.units import converted, site_amount
 from goulot.atlas.zones import zone_of
 from goulot.compliance.concentration import hhi
@@ -65,7 +65,7 @@ class _Inventory:
 @dataclass(frozen=True)
 class _Counted:
     basis: str
-    amounts: dict[int, tuple[str, float]]  # site -> country, amount; one site per plant
+    amounts: dict[int, tuple[str, float]]  # site -> country, amount; a doubtful plant once
     set_aside: int
     world: tuple[float, int] | None  # amount, year
 
@@ -169,14 +169,8 @@ def _amounts(conn: Connection, inventory: _Inventory, basis: str,
             found[number] = (rows[0]["country_iso2"], amount)
         else:
             set_aside += any(n.get("code") == "unit_unknown" for row in rows for n in json.loads(row["issues_json"]))
-    # Of one plant, one site: the most reliable source among those that have a value, then the lowest number.
-    trust = dict(conn.execute("SELECT l.site_id, MAX(s.reliability) FROM atlas_site_sources l "
-                              "JOIN atlas_sources s ON s.id = l.source_id GROUP BY l.site_id").fetchall())
-    plants = _plants(conn)
-    kept: dict[int, int] = {}
-    for number in sorted(found, key=lambda n: (-trust.get(n, 0), n)):
-        kept.setdefault(plants.get(number, number), number)
-    return {number: found[number] for number in sorted(kept.values())}, set_aside
+    kept = counted_sites(conn, found, _plants(conn))
+    return {number: found[number] for number in kept}, set_aside
 
 
 def _counted(conn: Connection, inventory: _Inventory, year: int | None) -> _Counted:

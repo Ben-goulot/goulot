@@ -474,7 +474,7 @@ def test_command_says_what_it_does(settings: Settings, monkeypatch: pytest.Monke
         store.sync_products(conn, fixture_products(), NOW)
     cli.main(["atlas", "registries", "--country", "us"])
     out = capsys.readouterr().out
-    assert "cinq minutes" in out
+    assert "comptez de cinq à quinze minutes" in out
     assert re.search(r"Méthanol : 1 déclaration, 1 usine qui en fabrique \(20\d\d\)", out)
     assert "Sites : 1 créé, 0 complété, 0 inchangé, 0 qui ne déclare plus son produit" in out
     with pytest.raises(SystemExit):

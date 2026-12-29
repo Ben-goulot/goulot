@@ -249,7 +249,7 @@ def _directory(settings: Settings, registry: str, country: str) -> None:
 def _us_registry(settings: Settings) -> None:
     db = store.open_db(settings)
     _product_names(db)
-    print("Lecture du registre américain des usines chimiques : comptez environ cinq minutes.", flush=True)
+    print("Lecture du registre américain des usines chimiques : comptez de cinq à quinze minutes.", flush=True)
     client = build_client(store.map_allowlist())
     try:
         report = us_epa.import_us(db, client, datetime.now(UTC), lambda line: print(line, flush=True))

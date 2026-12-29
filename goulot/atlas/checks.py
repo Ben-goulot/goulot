@@ -17,7 +17,7 @@ from urllib.parse import urlsplit
 
 from goulot.atlas import store
 from goulot.atlas.names import COUNTRY_NAMES_FILE, _singular, distinctive, same_company
-from goulot.atlas.plants import plant_heads
+from goulot.atlas.plants import counted_sites, plant_heads, told_apart
 from goulot.atlas.units import converted, site_amount
 from goulot.chain.geo import country_at, near_country
 from goulot.chain.leadtimes import great_circle_km
@@ -46,7 +46,6 @@ _SECOND_LEVEL = frozenset({"com", "co", "net", "org", "gov", "ac", "or", "ne", "
 OFFSHORE_KINDS = frozenset({"field", "platform", "fsru", "lng_terminal", "export_terminal", "liquefaction"})
 OFFSHORE_MAX_KM = 370
 ISLAND_MAX_KM = 50  # the embedded borders lack the small islands
-OWN_NUMBERS = ("cdr", "tri")  # these registries give each plant one number of its own; several `frs` exist for a place
 DUPLICATE_KM = 5
 CITY_DUPLICATE_KM = 30  # one of the two is not placed exactly
 OVER_TOTAL = 1.10
@@ -240,10 +239,8 @@ def town_key(city: str) -> str:
 
 def duplicate_reason(a: SiteView, b: SiteView) -> str | None:
     """Why two sites of one country look like the same plant; the first reason that holds."""
-    for registry in OWN_NUMBERS:  # two numbers, two plants, whatever else they share
-        one, other = a.registry_ids.get(registry), b.registry_ids.get(registry)
-        if one and other and one != other:
-            return None
+    if told_apart(a.registry_ids, b.registry_ids):  # two numbers, two plants, whatever else they share
+        return None
     if (a.kind == "field") != (b.kind == "field"):
         return None
     if any(number and b.registry_ids.get(registry) == number for registry, number in a.registry_ids.items()):
@@ -329,7 +326,7 @@ def check_totals(placed: float, world: float | None) -> str | None:
 
 def _over_total(conn: Connection, counted: set[int], plants: Mapping[int, int]) -> tuple[str, ...]:
     """The products whose placed capacity passes the published world total of the same nature. `counted`: the sites
-    that may count; of one plant, only the first."""
+    that may count; `plants`: the groups of probable duplicates, counted as in the shares."""
     found = []
     for product in conn.execute("SELECT key, unit, form_factors_json FROM atlas_products ORDER BY key").fetchall():
         factors = json.loads(product["form_factors_json"])
@@ -344,12 +341,9 @@ def _over_total(conn: Connection, counted: set[int], plants: Mapping[int, int]) 
                                     "AND check_state = 'ok' ORDER BY site_id, id", (product["key"], basis)):
                 if row["site_id"] in counted:
                     sites.setdefault(row["site_id"], []).append(row)
-            placed: dict[int, float] = {}  # plant -> amount
-            for number, rows in sites.items():
-                amount = site_amount(rows, product["unit"], factors, year=None, middle=False)
-                if amount:
-                    placed.setdefault(plants.get(number, number), amount)
-            if check_totals(sum(placed.values()), world):
+            placed = {number: amount for number, rows in sites.items()
+                      if (amount := site_amount(rows, product["unit"], factors, year=None, middle=False))}
+            if check_totals(sum(placed[number] for number in counted_sites(conn, placed, plants)), world):
                 found.append(product["key"])
                 break
     return tuple(found)

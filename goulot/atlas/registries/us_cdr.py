@@ -19,6 +19,7 @@ from sqlite3 import Connection
 from typing import Any
 
 from goulot.atlas import checks, store
+from goulot.atlas.names import same_company
 from goulot.atlas.registries import RegistryError
 from goulot.atlas.registries.us_epa import (
     RegistryFacility,
@@ -286,6 +287,14 @@ def _same_owner(plant: _Plant, site: checks.SiteView) -> bool:
     return same_owner(mine, (site.operator, site.group, site.name), site.country_iso2)
 
 
+def _named_alike(plant: _Plant, site: checks.SiteView) -> bool:
+    """Both registries name a plant by its company: the same one in the two plant names, close by and with a product
+    in common, even when the owners are written differently. For this matching only, never for the checks."""
+    return (site.kind != "field" and bool(plant.products & site.products)
+            and _km(plant, site) < checks.DUPLICATE_KM
+            and same_company(plant.facility.name, site.name, site.country_iso2))
+
+
 def _view(plant: _Plant) -> checks.SiteView:
     """The plant as the checks would read it. Without its numbers: the facility number was looked at before, and two
     companies may share it."""
@@ -344,8 +353,8 @@ def _match(conn: Connection, plants: dict[str, _Plant]) -> dict[str, int]:
         if number in found:
             continue
         mine = _view(plants[number])
-        alike = [v for v in free.values()
-                 if v.country_iso2 == mine.country_iso2 and checks.duplicate_reason(mine, v)]
+        alike = [v for v in free.values() if v.country_iso2 == mine.country_iso2
+                 and (checks.duplicate_reason(mine, v) or _named_alike(plants[number], v))]
         if len(alike) == 1:
             claims.setdefault(alike[0].id, []).append(number)
     for site_id, asking in claims.items():  # the nearest takes it, then the order of the numbers

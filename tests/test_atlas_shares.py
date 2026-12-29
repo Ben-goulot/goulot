@@ -535,3 +535,48 @@ def test_duplicate_notes_of_older_checks_are_said(settings: Settings, monkeypatc
                                                 ensure_ascii=False)
     checked(db)
     assert "Contrôles anciens" not in run("status")
+
+
+# --- plants told apart by their numbers add up -----------------------------------------------------------------
+def numbered(db: Database, value: float | None, name: str, ids: dict[str, str] | None = None, *,
+             country: str = "US", **more: Any) -> int:
+    """A site of one company at one place, with its registry numbers."""
+    number = add(db, value, name=name, country=country, operator="Example Chemical", lat=29.25, lon=-95.21, **more)
+    sql(db, "UPDATE atlas_sites SET registry_ids_json = ? WHERE id = ?", json.dumps(ids or {}), number)
+    return number
+
+
+@pytest.mark.parametrize("registry", ["cdr", "tri"])
+def test_plants_told_apart_add_up_beside_their_complex(tmp_path: Path, registry: str) -> None:
+    db = atlas_db(tmp_path)
+    whole = numbered(db, None, "Complex R", urls=(OFFICIAL,))
+    cap(db, whole, 500, basis="capacity")
+    numbered(db, 100, "Plant C", {registry: "1"}, basis="production")
+    numbered(db, 120, "Plant D", {registry: "2"}, basis="production")
+    total(db, 1000, basis="production")
+    assert [(a, b) for a, b, _ in checked(db).duplicates] == [(1, 2), (1, 3)]
+    assert (share(db).basis, share(db).placed, share(db).sites) == ("production", 220_000, 2)
+    assert concentration(db).top_country_pct == 22
+    total(db, 1000)  # on capacity, only the complex has a figure: it counts alone
+    assert (share(db).basis, share(db).placed, share(db).sites) == ("capacity", 500_000, 1)
+
+
+def test_four_chained_sites_count_each_numbered_plant(tmp_path: Path) -> None:
+    db = atlas_db(tmp_path)
+    numbered(db, 100, "Plant C", {"cdr": "1", "tri": "A"})
+    numbered(db, None, "Complex R", urls=(OFFICIAL,))
+    numbered(db, 100, "Plant D", {"cdr": "2", "tri": "B"})
+    numbered(db, 100, "Plant E", {"cdr": "3"})
+    total(db, 250)
+    assert checked(db).over_total == ("methanol",)
+    assert (share(db).placed, share(db).sites) == (300_000, 3)
+
+
+def test_sites_without_numbers_still_count_once(tmp_path: Path) -> None:
+    db = atlas_db(tmp_path)
+    for name in ("R", "S", "T"):
+        numbered(db, 100, name)
+    numbered(db, 100, "Numbered", {"cdr": "1"})  # the others may be this very plant
+    total(db, 150)
+    assert checked(db).over_total == ()
+    assert (share(db).placed, share(db).sites) == (100_000, 1)
