@@ -174,6 +174,8 @@ def world_total_problem(total: dict[str, Any], refs: Collection[str], this_year:
         return "année absente"
     if _word(total["basis"]) == "planned":
         return "un total mondial n'est jamais une capacité annoncée"
+    if total["year"] > this_year:  # it would become the reference in place of the figures observed
+        return "total mondial d'une année à venir : une prévision n'est pas un total"
     return capacity_problem({**total, "low": None, "high": None}, refs, this_year)
 
 

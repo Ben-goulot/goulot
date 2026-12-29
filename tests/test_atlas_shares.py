@@ -254,6 +254,36 @@ def test_checks_and_shares_read_a_site_the_same_way(tmp_path: Path) -> None:
     assert checked(db).over_total == ("ammonia",)
 
 
+def test_no_zero_share_for_want_of_a_conversion(tmp_path: Path) -> None:
+    db = atlas_db(tmp_path)
+    add(db, 100, "b/d", product="paraxylene", name="Barrels")
+    add(db, 100, "b/d", product="paraxylene", name="More barrels", lat=10.0)
+    total(db, 1000, product="paraxylene")
+    checked(db)
+    found = share(db, "paraxylene")
+    assert (found.world, found.placed_pct, found.unplaced_pct) == (1_000_000, None, None)
+    assert (found.placed, found.sites, found.set_aside) == (0, 0, 2)
+    row = next(r for r in exported(db, tmp_path / "out")["shares"] if r["product_key"] == "paraxylene")
+    assert (row["placed_pct"], row["unplaced_pct"], row["set_aside"]) == (None, None, 2)
+    add(db, 10, product="paraxylene", name="Readable", lat=20.0)  # one value counted: the share is known again
+    checked(db)
+    assert (share(db, "paraxylene").placed_pct, share(db, "paraxylene").set_aside) == (1, 2)
+
+
+def test_zero_is_said_when_nothing_was_set_aside(tmp_path: Path) -> None:
+    db = atlas_db(tmp_path)
+    total(db, 1000)
+    assert (share(db).placed_pct, share(db).unplaced_pct, share(db).set_aside) == (0, 100, 0)
+
+
+def test_no_zero_production_share_when_capacities_were_set_aside(tmp_path: Path) -> None:
+    db = atlas_db(tmp_path)
+    add(db, 100, "b/d")
+    total(db, 1000, basis="production")
+    checked(db)
+    assert (share(db).placed_pct, share(db).set_aside) == (None, 1)
+
+
 # --- concentration and coverage -------------------------------------------------------------------------------
 def test_hhi_matches_compliance_export(tmp_path: Path) -> None:
     db = atlas_db(tmp_path)
@@ -363,3 +393,28 @@ def test_status_says_what_is_missing(settings: Settings, monkeypatch: pytest.Mon
     add(db, 40, name="More", year=2024)
     checked(db)
     assert status()[-2] == "Méthanol : 74 % de la capacité mondiale placée en 2024 (objectif 70 %)"
+
+
+def test_status_says_how_many_sites_were_set_aside(settings: Settings, monkeypatch: pytest.MonkeyPatch,
+                                                   capsys: pytest.CaptureFixture[str]) -> None:
+    settings.atlas_dir.mkdir(parents=True)
+    shutil.copy(FIXTURE, settings.atlas_dir / "produits.yaml")
+    monkeypatch.setattr(cli, "load_settings", lambda: settings)
+    db = store.open_db(settings, create=True)
+
+    def status() -> str:
+        capsys.readouterr()
+        cli.main(["atlas", "status"])
+        return next(line for line in capsys.readouterr().out.splitlines() if line.startswith("Méthanol"))
+
+    add(db, 100, "b/d", name="Barrels", year=2024)
+    checked(db)
+    assert status() == ("Méthanol : part inconnue, pas de total mondial (objectif 70 %) ; "
+                        "1 usine mise de côté faute de conversion")
+    total(db, 100, year=2024)
+    assert status() == "Méthanol : part inconnue, 1 usine mise de côté faute de conversion (objectif 70 %)"
+    add(db, 100, "b/d", name="More barrels", year=2024, lat=10.0)
+    add(db, 34, name="Readable", year=2024, lat=20.0)
+    checked(db)
+    assert status() == ("Méthanol : 34 % de la capacité mondiale placée en 2024 (objectif 70 %), il manque surtout "
+                        "la Chine ; 2 usines mises de côté faute de conversion")

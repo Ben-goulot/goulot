@@ -71,10 +71,15 @@ def _percent(value: float) -> str:
 
 def _share_line(found: shares.Coverage, name: str) -> str:
     share, target = found.share, f"(objectif {found.target_pct} %)"
+    aside = _several(share.set_aside, "usine mise de côté", "usines mises de côté") + " faute de conversion"
     if share.placed_pct is None:
-        return f"{name} : part inconnue, pas de total mondial {target}"
-    line = f"{name} : {_percent(share.placed_pct)} {SHARE_OF[share.basis]} placée en {share.year} {target}"
-    return line + (f", il manque surtout {ZONE_LABELS[found.missing_zone]}" if found.missing_zone else "")
+        if share.world is not None:  # the total is there: nothing could be counted against it
+            return f"{name} : part inconnue, {aside} {target}"
+        line = f"{name} : part inconnue, pas de total mondial {target}"
+    else:
+        line = f"{name} : {_percent(share.placed_pct)} {SHARE_OF[share.basis]} placée en {share.year} {target}"
+        line += f", il manque surtout {ZONE_LABELS[found.missing_zone]}" if found.missing_zone else ""
+    return line + (f" ; {aside}" if share.set_aside else "")
 
 
 def _share_lines(conn: sqlite3.Connection) -> list[str]:

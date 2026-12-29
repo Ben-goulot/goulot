@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import json
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from sqlite3 import Connection, Row
 
 from goulot.atlas.plants import plant_heads
@@ -170,8 +170,12 @@ def _counted(conn: Connection, inventory: _Inventory, year: int | None) -> _Coun
     else with a total (nothing placed), else the first one."""
     found = [_Counted(basis, *_amounts(conn, inventory, basis, year), _world(_totals(conn, inventory, basis), year))
              for basis in inventory.bases]
-    return (next((c for c in found if c.amounts and c.world), None) or next((c for c in found if c.amounts), None)
-            or next((c for c in found if c.world), None) or found[0])
+    chosen = (next((c for c in found if c.amounts and c.world), None) or next((c for c in found if c.amounts), None)
+              or next((c for c in found if c.world), None) or found[0])
+    if chosen.amounts:
+        return chosen
+    # Nothing counted on any basis: a site set aside on another one still means that the share is not zero.
+    return replace(chosen, set_aside=max(c.set_aside for c in found))
 
 
 def reference_year(conn: Connection, product_key: str) -> int | None:
@@ -196,7 +200,8 @@ def product_share(conn: Connection, product_key: str, year: int | None) -> Share
     counted = _counted(conn, inventory, year)
     placed = sum(amount for _, amount in counted.amounts.values())
     world, world_year = counted.world or (None, None)
-    pct = 100 * placed / world if world else None
+    uncounted = not counted.amounts and counted.set_aside > 0  # sites are there, none can be added up: not 0 %
+    pct = None if uncounted or not world else 100 * placed / world
     return Share(product_key, year, counted.basis, placed, world, pct,
                  None if pct is None else max(0.0, 100 - pct), inventory.unit, world_year, len(counted.amounts),
                  counted.set_aside)

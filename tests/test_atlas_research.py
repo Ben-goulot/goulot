@@ -186,6 +186,21 @@ def test_structured_value_without_known_ref_refused(settings: Settings) -> None:
     assert one(db, "SELECT COUNT(*) FROM atlas_world_totals") == 0
 
 
+def test_a_forecast_is_no_world_total(settings: Settings) -> None:
+    db = prepare(settings)
+
+    def figure(year: int) -> dict[str, Any]:
+        return {"value": year - 1900, "unit": "Mt/y", "form": "", "year": year, "basis": "capacity", "refs": ["src1"]}
+
+    report = import_(db, output(world_total=figure(NOW.year + 1)))
+    assert report.rejected == 1 and "année à venir" in report.errors[0]
+    assert one(db, "SELECT COUNT(*) FROM atlas_world_totals") == 0
+    ahead = site("Ahead", capacities=[cap(100, year=NOW.year + 4)])  # a plant's own capacity may be dated ahead
+    report = import_(db, output(ahead, world_total=figure(NOW.year)))
+    assert (report.rejected, report.capacities) == (0, 1)
+    assert one(db, "SELECT year FROM atlas_world_totals") == NOW.year
+
+
 def test_known_site_receives_capacity_instead_of_duplicate(settings: Settings) -> None:
     db = prepare(settings)
     with db.transaction() as conn:
