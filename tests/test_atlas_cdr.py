@@ -543,3 +543,42 @@ def test_cdr_plant_without_position_keeps_off_the_site_of_another_town(tmp_path:
         conn.execute("UPDATE atlas_sites SET city = 'PortExample' WHERE id = ?", (near,))
         add_test_capacity(conn, near, 1, "t/y")
     assert run(other, tmp_path).created == 0
+
+
+# --- placed at its town -------------------------------------------------------------------------------------------
+NOWHERE = {"SITE LATITUDE": "0.0", "SITE LONGITUDE": "0.0"}
+
+
+def neighbour(pid: str, lat: str, lon: str = "-95.00000", **columns: str) -> dict[str, str]:
+    """A plant of the same town that makes a substance the map does not follow."""
+    return line(pid, cas="999-99-9", **{"SITE LATITUDE": lat, "SITE LONGITUDE": lon, **columns})
+
+
+def placed(tmp_path: Path, *others: dict[str, str]) -> tuple[object, ...]:
+    db = base(tmp_path)
+    run(db, tmp_path, line("1", **NOWHERE), *others)
+    [site] = sites(db)
+    return site["lat"], site["lon"], site["precision"]
+
+
+def test_cdr_plant_without_position_is_placed_at_its_town(tmp_path: Path) -> None:
+    three = [neighbour("2", "29.00000"), neighbour("3", "29.02000"), neighbour("4", "29.10000"),
+             neighbour("2", "31.00000"),  # one position per program number
+             neighbour("5", "33.00000", **{"SITE CITY": "Another Town"}),
+             neighbour("6", "33.00000", **{"SITE STATE": "LA"})]
+    assert placed(tmp_path / "three", *three) == (29.02, -95.0, "city")
+    assert placed(tmp_path / "spelled", neighbour("2", "29.0", **{"SITE CITY": "PortExample"})) == (
+        29.0, -95.0, "city")
+    far = [neighbour("2", "29.00000"), neighbour("3", "29.00000"), neighbour("4", "29.36000")]
+    assert placed(tmp_path / "far", *far) == (None, None, "region")
+    assert placed(tmp_path / "alone") == (None, None, "region")
+    assert placed(tmp_path / "outside", neighbour("2", "46.60000", "-2.40000")) == (None, None, "region")
+
+
+def test_cdr_town_placement_moves_nothing_the_second_time(tmp_path: Path) -> None:
+    db = base(tmp_path)
+    run(db, tmp_path, line("1", **NOWHERE), neighbour("2", "29.00000"))
+    before = content(db)
+    write(tmp_path, [line("1", **NOWHERE), neighbour("2", "29.01000")])
+    import_cdr(db, tmp_path, LATER)
+    assert content(db) == before

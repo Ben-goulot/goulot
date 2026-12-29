@@ -9,6 +9,7 @@ from __future__ import annotations
 import csv
 import json
 import re
+import statistics
 from collections.abc import Collection, Iterator
 from dataclasses import dataclass, field, replace
 from datetime import datetime
@@ -17,7 +18,6 @@ from sqlite3 import Connection
 from typing import Any
 
 from goulot.atlas import checks, store
-from goulot.atlas.names import same_company
 from goulot.atlas.registries import RegistryError
 from goulot.atlas.registries.us_epa import (
     RegistryFacility,
@@ -26,6 +26,7 @@ from goulot.atlas.registries.us_epa import (
     fill_site,
     known_site,
     position_point,
+    same_owner,
     site_head,
     site_in,
 )
@@ -33,6 +34,7 @@ from goulot.atlas.text import one_line
 from goulot.atlas.units import UNITS
 from goulot.atlas.zones import zone_of
 from goulot.chain.geo import load_borders
+from goulot.chain.leadtimes import great_circle_km
 from goulot.db.connection import Database
 
 SOURCE_ID = "epa_cdr"  # in config/atlas.yaml
@@ -44,6 +46,7 @@ TONNES_PER_POUND = UNITS["lb/y"][1]
 UNIT = "t/y"
 WITHHELD = "CBI"  # what the file writes for what a company keeps to itself
 MAKES = frozenset({"manufacture", "both"})
+TOWN_KM = 25  # the plants of a town further than this from their middle do not say where it is
 POUNDS = re.compile(r"[0-9]{1,3}(,[0-9]{3}){0,5}|[0-9]{1,18}")  # « 2,711,205,217 »
 YEAR_COLUMN = re.compile(r"([0-9]{4}) DOMESTIC PV")
 COLUMNS = ("CHEMICAL ID", "STANDARDIZED PARENT COMPANY NAME", "DOMESTIC PARENT COMPANY NAME", "SITE NAME",
@@ -78,6 +81,8 @@ class CdrFile:
     volumes: dict[str, tuple[RegistryVolume, ...]]  # by CAS number
     secret: int = 0  # rows of a plant kept secret: it cannot be placed
     unreadable: int = 0
+    # (state, town) -> program number -> position, of every plant of the file, whatever it makes
+    towns: dict[tuple[str, str], dict[str, tuple[float, float]]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -185,7 +190,14 @@ def read_cdr(folder: Path, cas: Collection[str]) -> CdrFile:
     plants: dict[str, RegistryVolume] = {}
     figures: dict[tuple[str, str], tuple[int | None, bool]] = {}  # (CAS, plant) -> pounds, secret
     secret = unreadable = 0
+    towns: dict[tuple[str, str], dict[str, tuple[float, float]]] = {}
+    positioned: set[str] = set()
     for row in rows:
+        if len(row) == len(header) and row[at["EPA-TSCA PROGRAM ID"]] not in positioned:
+            anyone = _plant({column: row[index] for column, index in at.items()})
+            if anyone and anyone.lat is not None and anyone.lon is not None and (town := checks.town_key(anyone.city)):
+                towns.setdefault((anyone.state, town), {})[anyone.registry_id] = (anyone.lat, anyone.lon)
+                positioned.add(row[at["EPA-TSCA PROGRAM ID"]])
         substance = row[at["CHEMICAL ID"]].strip() if len(row) > at["CHEMICAL ID"] else ""
         if substance not in wanted:
             continue
@@ -220,7 +232,8 @@ def read_cdr(folder: Path, cas: Collection[str]) -> CdrFile:
     for (substance, number), (total, masked) in figures.items():
         volumes.setdefault(substance, []).append(
             replace(plants[number], pounds=total, masked=masked, year=int(year)))
-    return CdrFile(int(year), {substance: tuple(found) for substance, found in volumes.items()}, secret, unreadable)
+    by_substance = {substance: tuple(found) for substance, found in volumes.items()}
+    return CdrFile(int(year), by_substance, secret, unreadable, towns)
 
 
 # --- finding each plant among the known sites -----------------------------------------------------------------
@@ -233,13 +246,29 @@ class _Plant:
     published: bool = False
 
 
+def _outside(state: str, lat: float, lon: float, borders: list[dict[str, Any]] | None) -> bool:
+    """Whether the checks would find the point outside the country."""
+    view = checks.SiteView(id=0, country_iso2=country_of(state))
+    return bool(borders) and checks.position_issue(view, lat, lon, borders or []) is not None
+
+
+def _town_middle(read: CdrFile, plant: RegistryVolume,
+                 borders: list[dict[str, Any]] | None) -> tuple[float, float] | None:
+    """Where the file itself puts the plant's town: the middle of its other plants, when all of them are close."""
+    town = read.towns.get((plant.state, checks.town_key(plant.city)), {})
+    others = [at for number, at in town.items()
+              if number != plant.registry_id and not _outside(plant.state, *at, borders)]
+    if not others:
+        return None
+    lat, lon = (round(statistics.median(axis), 5) for axis in zip(*others, strict=True))
+    return (lat, lon) if all(great_circle_km(lat, lon, *at) <= TOWN_KM for at in others) else None
+
+
 def _facility(volume: RegistryVolume, borders: list[dict[str, Any]] | None) -> tuple[RegistryFacility, bool]:
     url = str(store.map_source(SOURCE_ID)["url"])
     lat, lon, precision, outside = volume.lat, volume.lon, volume.precision, False
-    if borders and lat is not None and lon is not None:
-        view = checks.SiteView(id=0, country_iso2=country_of(volume.state))
-        if checks.position_issue(view, lat, lon, borders):
-            lat, lon, precision, outside = None, None, "region", True
+    if lat is not None and lon is not None and _outside(volume.state, lat, lon, borders):
+        lat, lon, precision, outside = None, None, "region", True
     return RegistryFacility(
         registry="cdr", registry_id=volume.registry_id, frs_id=volume.frs_id, name=volume.name, parent=volume.parent,
         foreign_parent=volume.group, city=volume.city, state=volume.state, lat=lat, lon=lon, precision=precision,
@@ -248,7 +277,7 @@ def _facility(volume: RegistryVolume, borders: list[dict[str, Any]] | None) -> t
 
 def _same_owner(plant: _Plant, site: checks.SiteView) -> bool:
     mine = (plant.facts.parent, plant.facts.group, plant.facts.name)
-    return any(same_company(a, b, site.country_iso2) for a in mine for b in (site.operator, site.group, site.name))
+    return same_owner(mine, (site.operator, site.group, site.name), site.country_iso2)
 
 
 def _view(plant: _Plant) -> checks.SiteView:
@@ -406,6 +435,9 @@ def import_cdr(db: Database, atlas_dir: Path, now: datetime) -> CdrReport | None
                 plant = plants[volume.registry_id] = _Plant(volume, *_facility(volume, borders))
             plant.products.add(product.key)
             plant.published |= volume.pounds is not None
+    for plant in plants.values():
+        if plant.facility.lat is None and (middle := _town_middle(read, plant.facts, borders)):
+            plant.facility = replace(plant.facility, lat=middle[0], lon=middle[1], precision="city")
     with db.connect() as conn:
         found = _match(conn, plants)
     tally, listed = _Tally(), 0

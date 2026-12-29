@@ -713,3 +713,64 @@ def test_tri_year_of_a_strange_address_is_ignored(tmp_path: Path) -> None:
     epa = one_plant()
     assert run(db, epa) == ImportReport(created=1, capacities=1)
     assert [re.findall(r"reporting_year/equals/(\d+)", p)[0] for p in epa.paths("tri_chem_id")] == [str(YEAR)]
+
+
+# --- found by the facility number -----------------------------------------------------------------------------
+FRS = "110000000001"  # the facility number of the fixture's record
+
+
+def under_frs(db: Database, name: str, operator: str | None = None, country: str = "US", **ids: str) -> int:
+    with db.transaction() as conn:
+        site_id = add_test_site(conn, name=name, operator=operator, country=country)
+        conn.execute("UPDATE atlas_sites SET registry_ids_json = ? WHERE id = ?",
+                     (json.dumps({"frs": FRS, **ids}), site_id))
+    return site_id
+
+
+def numbers(db: Database) -> list[str | None]:
+    return [json.loads(s["registry_ids_json"]).get("tri") for s in sites(db)]
+
+
+def test_tri_finds_a_site_by_its_facility_number(tmp_path: Path) -> None:
+    db = base(tmp_path)
+    site_id = under_frs(db, "Known by the CDR", "Unrelated Partners", cdr="1001")
+    with db.transaction() as conn:
+        add_test_capacity(conn, site_id, 453.6, "t/y", year=2023, basis="production")
+    assert run(db, one_plant()) == ImportReport(completed=1, capacities=1)
+    [site] = sites(db)
+    assert json.loads(site["registry_ids_json"]) == {"cdr": "1001", "frs": FRS, "tri": ONE}
+    assert [(c["basis"], c["value"]) for c in capacities(db)] == [("production", 453.6), ("capacity", None)]
+    before = content(db)
+    assert run(db, one_plant()) == ImportReport(unchanged=1)
+    assert content(db) == before
+
+
+def test_tri_takes_the_site_of_its_company_among_several(tmp_path: Path) -> None:
+    db = base(tmp_path)
+    under_frs(db, "First", "Unrelated Partners")
+    mine = under_frs(db, "Second", "Example Holding")
+    under_frs(db, "Third", "Example Holding")
+    assert run(db, one_plant()) == ImportReport(completed=1, capacities=1)
+    assert numbers(db) == [None, ONE, None] and capacities(db)[0]["site_id"] == mine
+    strangers = base(tmp_path / "strangers")
+    under_frs(strangers, "First", "Unrelated Partners")
+    under_frs(strangers, "Second", "Another Stranger")
+    assert run(strangers, one_plant()).created == 1
+    assert numbers(strangers) == [None, None, ONE]
+
+
+def test_tri_facility_number_leaves_other_sites_alone(tmp_path: Path) -> None:
+    db = base(tmp_path)
+    under_frs(db, "Another plant", "Example Holding", tri=TWO)  # it has a number of its own
+    under_frs(db, "Another country", "Example Holding", country="BE")
+    assert run(db, one_plant()).created == 1
+
+
+def test_tri_merged_site_under_the_facility_number_stands_for_the_kept_one(tmp_path: Path) -> None:
+    db = base(tmp_path)
+    twin = under_frs(db, "Twin", cdr="1001")
+    with db.transaction() as conn:
+        kept = add_test_site(conn, name="Kept", country="US")
+        conn.execute("UPDATE atlas_sites SET merged_into = ? WHERE id = ?", (kept, twin))
+    assert run(db, one_plant()) == ImportReport(completed=1, capacities=1)
+    assert numbers(db) == [None, ONE] and capacities(db)[0]["site_id"] == kept

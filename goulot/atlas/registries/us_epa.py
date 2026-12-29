@@ -10,7 +10,7 @@ import json
 import math
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from functools import partial
@@ -21,6 +21,7 @@ from urllib.parse import quote
 import httpx2
 
 from goulot.atlas import store
+from goulot.atlas.names import same_company
 from goulot.atlas.registries import ImportReport, RegistryError
 from goulot.atlas.text import count, one_line
 from goulot.atlas.zones import zone_of
@@ -350,6 +351,29 @@ def country_of(state: str) -> str:
     return state if state in OWN_COUNTRIES else "US"
 
 
+def same_owner(names: Sequence[str | None], others: Sequence[str | None], country_iso2: str) -> bool:
+    """Whether one of the names a plant goes by is one of the other's company."""
+    return any(same_company(a, b, country_iso2) for a in names for b in others)
+
+
+def _site_under_facility_number(conn: Connection, facility: RegistryFacility) -> int | None:
+    """For a plant whose TRI number no site has: the site of its country under the same facility number, without a
+    TRI number of its own. Of several, the lowest of the same company; two companies may share a facility number."""
+    if not facility.frs_id:
+        return None
+    country = country_of(facility.state)
+    heads = {site_head(conn, row["id"]) for row in conn.execute(
+        "SELECT id FROM atlas_sites WHERE json_extract(registry_ids_json, '$.frs') = ?", (facility.frs_id,))}
+    found = [conn.execute("SELECT * FROM atlas_sites WHERE id = ?", (head,)).fetchone() for head in sorted(heads)]
+    free = [site for site in found
+            if site["country_iso2"] == country and "tri" not in json.loads(site["registry_ids_json"])]
+    if len(free) == 1:
+        return int(free[0]["id"])
+    mine = (facility.parent, facility.foreign_parent, facility.name)
+    return next((int(site["id"]) for site in free
+                 if same_owner(mine, (site["operator"], site["group_name"], site["name"]), country)), None)
+
+
 def site_in(facility: RegistryFacility, confidence: str) -> store.SiteIn:
     operator = facility.parent or facility.name
     ids = {facility.registry: facility.registry_id, **({"frs": facility.frs_id} if facility.frs_id else {})}
@@ -435,6 +459,8 @@ def _add_producer(conn: Connection, product: _Product, answer: TriAnswer, produc
                                zone=zone_of(country_of(facility.state)), report_sha256=None, now=now)
 
     site_id = known_site(conn, producer.registry_id)
+    if site_id is None:  # the CDR may have written the plant already, under its facility number
+        site_id = _site_under_facility_number(conn, facility)
     if site_id is None:
         batch_id = batch()
         source_id = store.add_source(conn, facility.url, _publisher(), read_on)
