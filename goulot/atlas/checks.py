@@ -46,6 +46,7 @@ _SECOND_LEVEL = frozenset({"com", "co", "net", "org", "gov", "ac", "or", "ne", "
 OFFSHORE_KINDS = frozenset({"field", "platform", "fsru", "lng_terminal", "export_terminal", "liquefaction"})
 OFFSHORE_MAX_KM = 370
 ISLAND_MAX_KM = 50  # the embedded borders lack the small islands
+OWN_NUMBERS = ("cdr", "tri")  # these registries give each plant one number of its own; several `frs` exist for a place
 DUPLICATE_KM = 5
 CITY_DUPLICATE_KM = 30  # one of the two is not placed exactly
 OVER_TOTAL = 1.10
@@ -79,6 +80,7 @@ class SiteView:
     local_names: tuple[str, ...] = ()
     registry_ids: Mapping[str, str] = field(default_factory=dict)
     country_iso2: str = "FR"
+    city: str = ""
     lat: float | None = None
     lon: float | None = None
     precision: str = "exact"
@@ -231,8 +233,17 @@ def _local(site: SiteView) -> set[str]:
     return {written for name in site.local_names if (written := fold(name).strip())}
 
 
+def town_key(city: str) -> str:
+    """A town as it is compared: letters only, without accents, so that « La Porte » is « LaPorte »."""
+    return "".join(c for c in fold(city) if c.isalpha())
+
+
 def duplicate_reason(a: SiteView, b: SiteView) -> str | None:
     """Why two sites of one country look like the same plant; the first reason that holds."""
+    for registry in OWN_NUMBERS:  # two numbers, two plants, whatever else they share
+        one, other = a.registry_ids.get(registry), b.registry_ids.get(registry)
+        if one and other and one != other:
+            return None
     if (a.kind == "field") != (b.kind == "field"):
         return None
     if any(number and b.registry_ids.get(registry) == number for registry, number in a.registry_ids.items()):
@@ -244,6 +255,9 @@ def duplicate_reason(a: SiteView, b: SiteView) -> str | None:
             return None
         if _local(a) & _local(b):
             return "local_name"
+        one, other = town_key(a.city), town_key(b.city)
+        if one and other and one != other:  # without a distance, two towns are two plants
+            return None
         return "operator" if same_company(a.operator, b.operator, country) else None
     if km >= (DUPLICATE_KM if a.precision == b.precision == "exact" else CITY_DUPLICATE_KM):
         return None
@@ -352,8 +366,8 @@ def read_sites(conn: Connection) -> list[tuple[SiteView, Row]]:
         view = SiteView(
             id=row["id"], kind=row["kind"], name=row["name"], operator=row["operator"], group=row["group_name"],
             local_names=tuple(json.loads(row["local_names_json"])),
-            registry_ids=json.loads(row["registry_ids_json"]), country_iso2=row["country_iso2"], lat=row["lat"],
-            lon=row["lon"], precision=row["precision"], products=frozenset(products.get(row["id"], ())))
+            registry_ids=json.loads(row["registry_ids_json"]), country_iso2=row["country_iso2"], city=row["city"],
+            lat=row["lat"], lon=row["lon"], precision=row["precision"], products=frozenset(products.get(row["id"], ())))
         found.append((view, row))
     return found
 

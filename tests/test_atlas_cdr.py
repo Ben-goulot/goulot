@@ -504,3 +504,42 @@ def test_cdr_opens_no_connection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     assert not store.map_allowlist().allows("www.epa.gov")
     assert store.map_source("epa_cdr")["hosts"] == []
     assert store.map_source("epa_cdr")["licence"] == "domaine public (États-Unis)"
+
+
+# --- two numbers, two towns: two plants -------------------------------------------------------------------------
+def shares_of(db: Database) -> tuple[list[tuple[int, int, str]], float, int]:
+    """(probable duplicates, amount placed, sites counted)."""
+    with db.transaction() as conn:
+        report = checks.run_checks(conn, None, NOW)
+        share = shares.product_share(conn, "methanol", 2023)
+    return list(report.duplicates), share.placed, share.sites
+
+
+@pytest.mark.parametrize("registry", ["cdr", "tri"])
+def test_cdr_two_plants_of_one_company_both_count(tmp_path: Path, registry: str) -> None:
+    db = base(tmp_path)
+    frs = "110000000077"
+    ids = [{registry: number, "frs": frs} for number in ("1001", "1002")]
+    first = known(db, name="North", operator="Sample Industries", ids=ids[0], lat=29.25, lon=-95.21)
+    second = known(db, name="South", operator="Sample Industries", ids=ids[1], lat=29.26, lon=-95.21)
+    with db.transaction() as conn:
+        for site_id in (first, second):
+            add_test_capacity(conn, site_id, 453.6, "t/y", year=2023, basis="production")
+    assert shares_of(db) == ([], 907.2, 2)
+
+
+def test_cdr_plant_without_position_keeps_off_the_site_of_another_town(tmp_path: Path) -> None:
+    db = base(tmp_path)
+    far = known(db, name="Holding works", operator="Example Holding")
+    with db.transaction() as conn:
+        conn.execute("UPDATE atlas_sites SET city = 'Other Town' WHERE id = ?", (far,))
+        add_test_capacity(conn, far, 1, "t/y")
+    nowhere = {"SITE LATITUDE": "0.0", "SITE LONGITUDE": "0.0"}
+    assert run(db, tmp_path, line(**nowhere)).created == 1
+    assert "cdr" not in numbers(sites(db)[0]) and shares_of(db)[0] == []
+    other = base(tmp_path / "same")
+    near = known(other, name="Holding works", operator="Example Holding")
+    with other.transaction() as conn:
+        conn.execute("UPDATE atlas_sites SET city = 'PortExample' WHERE id = ?", (near,))
+        add_test_capacity(conn, near, 1, "t/y")
+    assert run(other, tmp_path).created == 0

@@ -257,7 +257,7 @@ def _view(plant: _Plant) -> checks.SiteView:
     at = plant.facility
     return checks.SiteView(
         id=0, name=at.name, operator=at.parent or at.name, group=at.foreign_parent or at.parent,
-        country_iso2=country_of(at.state), lat=at.lat, lon=at.lon, precision=at.precision,
+        country_iso2=country_of(at.state), city=at.city, lat=at.lat, lon=at.lon, precision=at.precision,
         products=frozenset(plant.products))
 
 

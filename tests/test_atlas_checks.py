@@ -7,6 +7,7 @@ import json
 import random
 import sqlite3
 import time
+from dataclasses import replace
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -551,3 +552,46 @@ def test_a_base_that_refuses_the_checks_is_said(settings: Settings, monkeypatch:
     monkeypatch.setattr(checks, "run_checks", locked)
     checked_cli(settings)
     assert "n'a pas pu enregistrer les contrôles (database is locked)" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("registry", ["cdr", "tri"])
+def test_two_numbers_of_one_registry_are_two_plants(registry: str) -> None:
+    shared = {"frs": "110000000077"}
+    two = [{**shared, registry: "1"}, {**shared, registry: "2"}]
+    a, b = (view(n, operator="Sample Industries", lat=29.25, lon=-95.21, country_iso2="US", registry_ids=ids,
+                 local_names=("Sample Works",)) for n, ids in enumerate(two, 1))
+    assert checks.find_duplicates([a, b]) == []
+    # whatever else is shared, another number of another registry included
+    other = "tri" if registry == "cdr" else "cdr"
+    assert checks.duplicate_reason(replace(a, registry_ids={**two[0], other: "9"}),
+                                   replace(b, registry_ids={**two[1], other: "9"})) is None
+
+
+def test_one_facility_number_across_two_registries_is_still_one_plant() -> None:
+    a, b = (view(n, country_iso2="US", registry_ids={registry: "1", "frs": "110000000077"})
+            for n, registry in enumerate(("tri", "cdr"), 1))
+    assert checks.find_duplicates([a, b]) == [(1, 2, "registry_id")]
+
+
+@pytest.mark.parametrize(("first", "second", "found"), [
+    ("La Porte", "Port Example", False),
+    ("La Porte", "LaPorte", True),
+    ("Saint-Éloi", "saint eloi", True),
+    ("La Porte", "", True),
+    ("", "", True),
+])
+def test_without_a_distance_two_towns_are_two_plants(first: str, second: str, found: bool) -> None:
+    a, b = (view(n, operator="Sample Industries", country_iso2="US", city=town)
+            for n, town in enumerate((first, second), 1))
+    assert checks.find_duplicates([a, b]) == ([(1, 2, "operator")] if found else [])
+    # the rule on local names does not look at the town
+    named = [replace(s, local_names=("Sample Works",)) for s in (a, b)]
+    assert checks.find_duplicates(named) == [(1, 2, "local_name")]
+
+
+def test_checks_read_the_town(tmp_path: Path) -> None:
+    db = atlas_db(tmp_path)
+    for town in ("La Porte", "Port Example"):
+        add(db, operator="Sample Industries", city=town)
+    with db.transaction() as conn:
+        assert [s.city for s, _ in checks.read_sites(conn)] == ["La Porte", "Port Example"]
