@@ -1,10 +1,11 @@
 import * as maplibregl from "maplibre-gl";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react";
 import { api, ApiError } from "../api";
 import { TILE_STYLE } from "../map/base";
 import { siteDisc } from "../map/marker";
 import { ATLAS_KIND } from "../map/style";
 import {
+  addresses,
   afterAnswer,
   afterError,
   answerBody,
@@ -13,6 +14,7 @@ import {
   currentCard,
   endWords,
   mapLabel,
+  NOTE_CHARS,
   operatorLine,
   placeLine,
   pointOf,
@@ -20,7 +22,10 @@ import {
   progressWords,
   question,
   sourceLines,
+  swallowedClick,
   unknownVolumes,
+  WORDS,
+  wrongChoices,
   type Card,
   type Review,
   type Screen,
@@ -29,7 +34,7 @@ import {
 // Settings section « Carte mondiale »: the sites drawn for the week, one card at a time, each judged « Juste »,
 // « Erreur » or « Je ne sais pas ». The words are in review.ts. A Mac without a map shows nothing at all.
 
-const failure = (e: unknown) => (e instanceof ApiError ? ([e.status, e.message] as const) : ([0, "Erreur."] as const));
+const failure = (e: unknown) => (e instanceof ApiError ? ([e.status, e.message] as const) : ([0, WORDS.failed] as const));
 
 export function AtlasReview() {
   const [screen, setScreen] = useState<Screen>({ gone: false, review: null, banner: null });
@@ -77,7 +82,7 @@ export function AtlasReview() {
   const card = review && currentCard(review);
   return (
     <section className="panel">
-      <h2>Carte mondiale</h2>
+      <h2>{WORDS.title}</h2>
       {banner && (
         <p className="banner" role="alert">
           {banner}
@@ -85,7 +90,7 @@ export function AtlasReview() {
       )}
       {review &&
         (review.sites.length === 0 ? (
-          <p>Rien à relire cette semaine.</p>
+          <p>{WORDS.nothing}</p>
         ) : (
           <>
             <p className="muted">{progressWords(review)}</p>
@@ -110,13 +115,19 @@ export function AtlasReview() {
   );
 }
 
+/** `focus()` alone may leave a heading under the sticky top bar; scrolling honours its `scroll-margin-top`. */
+function bringIntoFocus(el: HTMLElement) {
+  el.focus({ preventScroll: true });
+  el.scrollIntoView({ block: "nearest" });
+}
+
 function Done(props: { text: string; focus: boolean }) {
   const ref = useRef<HTMLHeadingElement | null>(null);
   useEffect(() => {
-    if (props.focus) ref.current?.focus();
+    if (props.focus && ref.current) bringIntoFocus(ref.current);
   }, [props.focus]);
   return (
-    <h3 ref={ref} tabIndex={-1}>
+    <h3 className="atlas-target" ref={ref} tabIndex={-1}>
       {props.text}
     </h3>
   );
@@ -129,27 +140,49 @@ function CardText(props: { card: Card; focus: boolean; sending: boolean; onAnswe
   const [cancelled, setCancelled] = useState(false);
   const [wrong, setWrong] = useState<"site" | number | null>(null);
   const [note, setNote] = useState("");
+  const arrived = useRef(performance.now());
+  const pressed = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
-    if (props.focus) title.current?.focus();
+    if (props.focus && title.current) bringIntoFocus(title.current);
     // Once per card: the component is keyed by it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // The card is still there once the sending is over: the send failed. The disabled button had lost the focus.
+  useEffect(() => {
+    if (sending) return;
+    pressed.current?.focus();
+    pressed.current = null;
+  }, [sending]);
+
+  /** Whether this click on an answer button counts; a swallowed one does not even submit the form. */
+  const taken = (e: MouseEvent<HTMLButtonElement>) => {
+    if (swallowedClick(e.detail, performance.now() - arrived.current)) {
+      e.preventDefault();
+      return false;
+    }
+    return true;
+  };
+  const send = (e: MouseEvent<HTMLButtonElement>, verdict: "ok" | "unsure") => {
+    if (!taken(e)) return;
+    pressed.current = e.currentTarget;
+    onAnswer(answerBody(verdict));
+  };
 
   const operator = operatorLine(card);
   const lines = capacityLines(card.capacities);
   const unknown = unknownVolumes(card.capacities);
   const sources = sourceLines(card.sources);
-  const choices: { id: "site" | number; text: string }[] = [{ id: "site", text: "Le site : il n'existe pas, est fermé ou est mal placé" }, ...lines];
 
   return (
     <div className="atlas-text">
-      <h3 ref={title} tabIndex={-1}>
+      <h3 className="atlas-target atlas-name" ref={title} tabIndex={-1}>
         {card.name}
       </h3>
-      {operator && <p>{operator}</p>}
-      <p className="muted">{placeLine(card)}</p>
-      <ul className="plain">
+      {operator && <p className="muted atlas-sub">{operator}</p>}
+      <p className="muted atlas-sub">{placeLine(card)}</p>
+      <ul className="plain atlas-products">
         {lines.map((line) => (
           <li key={line.id}>
             {line.text}
@@ -165,19 +198,19 @@ function CardText(props: { card: Card; focus: boolean; sending: boolean; onAnswe
       </ul>
       {sources.length > 0 && (
         <details className="fold">
-          <summary>Voir les adresses</summary>
+          <summary>{WORDS.showAddresses}</summary>
           <ul className="plain small">
-            {sources.flatMap((s) => s.urls).map((url) => (
+            {addresses(card.sources).map((url) => (
               <li key={url} className="row">
                 <span className="atlas-url">{url}</span>
-                <Copy text={url} label="Copier l'adresse" />
+                <Copy text={url} label={WORDS.copyAddress} />
               </li>
             ))}
           </ul>
         </details>
       )}
       <p>
-        <Copy text={copyLine(card)} label="Copier le nom et la ville" />
+        <Copy text={copyLine(card)} label={WORDS.copyName} />
       </p>
       <p>
         <strong>{question(card.kind)}</strong>
@@ -191,8 +224,8 @@ function CardText(props: { card: Card; focus: boolean; sending: boolean; onAnswe
           }}
         >
           <fieldset className="measures">
-            <legend>Qu'est-ce qui est faux ?</legend>
-            {choices.map((choice, i) => (
+            <legend>{WORDS.whatIsWrong}</legend>
+            {wrongChoices(card).map((choice, i) => (
               <label key={choice.id} className="choice">
                 <input type="radio" name={`wrong-${card.review_id}`} autoFocus={i === 0} checked={wrong === choice.id} onChange={() => setWrong(choice.id)} />
                 {choice.text}
@@ -200,12 +233,19 @@ function CardText(props: { card: Card; focus: boolean; sending: boolean; onAnswe
             ))}
           </fieldset>
           <label className="field">
-            Ce que tu as trouvé (facultatif)
-            <textarea value={note} maxLength={500} onChange={(e) => setNote(e.target.value)} />
+            {WORDS.note}
+            <textarea value={note} maxLength={NOTE_CHARS} onChange={(e) => setNote(e.target.value)} />
           </label>
           <div className="row">
-            <button type="submit" className="primary" disabled={wrong === null || sending}>
-              Confirmer
+            <button
+              type="submit"
+              className="primary"
+              disabled={wrong === null || sending}
+              onClick={(e) => {
+                if (taken(e)) pressed.current = e.currentTarget;
+              }}
+            >
+              {WORDS.confirm}
             </button>
             <button
               type="button"
@@ -217,20 +257,20 @@ function CardText(props: { card: Card; focus: boolean; sending: boolean; onAnswe
                 setNote("");
               }}
             >
-              Annuler
+              {WORDS.cancel}
             </button>
           </div>
         </form>
       ) : (
         <div className="row">
-          <button type="button" disabled={sending} onClick={() => onAnswer(answerBody("ok"))}>
-            Juste
+          <button type="button" disabled={sending} onClick={(e) => send(e, "ok")}>
+            {WORDS.ok}
           </button>
-          <button type="button" disabled={sending} autoFocus={cancelled} onClick={() => setAsking(true)}>
-            Erreur
+          <button type="button" disabled={sending} autoFocus={cancelled} onClick={(e) => taken(e) && setAsking(true)}>
+            {WORDS.error}
           </button>
-          <button type="button" disabled={sending} onClick={() => onAnswer(answerBody("unsure"))}>
-            Je ne sais pas
+          <button type="button" disabled={sending} onClick={(e) => send(e, "unsure")}>
+            {WORDS.unsure}
           </button>
         </div>
       )}
@@ -249,7 +289,7 @@ function Copy(props: { text: string; label: string }) {
   const copy = () => void navigator.clipboard.writeText(props.text).then(() => setCopied(true), () => undefined);
   return (
     <button type="button" onClick={copy}>
-      {copied ? "Copié" : props.label}
+      {copied ? WORDS.copied : props.label}
     </button>
   );
 }

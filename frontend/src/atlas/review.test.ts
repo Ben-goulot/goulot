@@ -3,6 +3,7 @@ import foundation from "../../../goulot/atlas/migrations/0001_foundation.sql?raw
 import units from "../../../goulot/atlas/units.py?raw";
 import {
   afterAnswer,
+  addresses,
   afterError,
   answerBody,
   BASIS,
@@ -11,6 +12,7 @@ import {
   currentCard,
   endWords,
   MASS_TONNES,
+  NOTE_CHARS,
   operatorLine,
   placeLine,
   pointOf,
@@ -19,8 +21,11 @@ import {
   question,
   sourceLines,
   STATUS,
+  swallowedClick,
   unknownVolumes,
   volumeWords,
+  WORDS,
+  wrongChoices,
   type Capacity,
   type Card,
   type Review,
@@ -149,12 +154,19 @@ describe("products", () => {
     expect(usual.warning).toBeNull();
     expect(odd.id).toBe(1);
   });
+  it("writes that number in full, never rounded", () => {
+    expect(plain(capacityLines([cap({ times_next: 1234 })])[0].warning ?? "")).toMatch(/^1 234 fois le volume/);
+  });
   it("gathers the products without figure on one last line", () => {
     const none = { value: null, value_low: null, value_high: null };
     const capacities = [cap({ id: 1, ...none, product: "benzène" }), cap({ id: 2, ...none, product: "propylène" }), cap({ id: 3, ...none, product: "benzène" }), cap({ id: 4 })];
     expect(lines(capacities)).toHaveLength(1);
     expect(unknownVolumes(capacities)).toBe("Fabrique aussi, volume inconnu : benzène, propylène");
     expect(unknownVolumes([cap()])).toBeNull();
+  });
+  it("does not say « aussi » when no product of the site has a figure", () => {
+    const none = { value: null, value_low: null, value_high: null };
+    expect(unknownVolumes([cap({ ...none, product: "benzène" })])).toBe("Fabrique, volume inconnu : benzène");
   });
   it("does not show a product named twice as unknown when one of the two has a figure", () => {
     const capacities = [cap({ id: 1, value: null }), cap({ id: 2 })];
@@ -177,10 +189,12 @@ describe("sources", () => {
       "US EPA, Chemical Data Reporting, lu le 29 décembre 2026",
       "Presse, 2 pages, lu le 3 janvier 2027",
     ]);
-    expect(grouped[1].urls).toEqual(["https://example.org/b", "https://example.org/c"]);
     expect(sourceLines([source("u", "P", "2026-12-01")])[0].text).toBe("P, lu le 1er décembre 2026");
     expect(sourceLines([source("u", "P", "hier")])[0].text).toBe("P, lu le hier");
     expect(sourceLines([])).toEqual([]);
+  });
+  it("lists each address once over the whole card, whoever published it", () => {
+    expect(addresses([source("u", "P"), source("v", "Q"), source("u", "Q", "2026-12-01")])).toEqual(["u", "v"]);
   });
 });
 
@@ -217,6 +231,48 @@ describe("the week", () => {
     expect(next.banner).toBeNull();
     expect(next.review?.answered).toBe(1);
     expect(next.review?.sites.map((s) => s.verdict)).toEqual(["error", null]);
+  });
+});
+
+describe("the fixed words", () => {
+  it("are those of the decisions", () => {
+    expect(WORDS).toEqual({
+      title: "Carte mondiale",
+      nothing: "Rien à relire cette semaine.",
+      showAddresses: "Voir les adresses",
+      copyAddress: "Copier l'adresse",
+      copyName: "Copier le nom et la ville",
+      copied: "Copié",
+      ok: "Juste",
+      error: "Erreur",
+      unsure: "Je ne sais pas",
+      whatIsWrong: "Qu'est-ce qui est faux ?",
+      note: "Ce que tu as trouvé (facultatif)",
+      confirm: "Confirmer",
+      cancel: "Annuler",
+      failed: "Erreur.",
+    });
+    expect(NOTE_CHARS).toBe(500);
+  });
+  it("offers the site, then each figure shown, in the words of its line", () => {
+    const choices = wrongChoices(card({ capacities: [cap({ id: 4, times_next: 29 }), cap({ id: 5, product: "benzène", value: null })] }));
+    expect(choices.map((c) => [c.id, plain(c.text)])).toEqual([
+      ["site", "Le site : il n'existe pas, est fermé ou est mal placé"],
+      [4, "Méthanol : 100 kt/an, production de 2023"],
+    ]);
+  });
+});
+
+describe("a click on an answer", () => {
+  it("is ignored as the second of a double click, or just after the card arrived", () => {
+    expect(swallowedClick(2, 5_000)).toBe(true);
+    expect(swallowedClick(3, 5_000)).toBe(true);
+    expect(swallowedClick(1, 0)).toBe(true);
+    expect(swallowedClick(1, 399)).toBe(true);
+    expect(swallowedClick(1, 400)).toBe(false);
+  });
+  it("is taken from the keyboard as before", () => {
+    expect(swallowedClick(0, 0)).toBe(false); // a key press gives a click of detail 0
   });
 });
 

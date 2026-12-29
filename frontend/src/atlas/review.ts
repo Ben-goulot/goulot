@@ -72,6 +72,31 @@ const UNIT_WORDS: Record<string, string> = {
 };
 const MONTHS = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre", "décembre"];
 
+/** Every fixed word of the section; the sentences made from the data are below. */
+export const WORDS = {
+  title: "Carte mondiale",
+  nothing: "Rien à relire cette semaine.",
+  showAddresses: "Voir les adresses",
+  copyAddress: "Copier l'adresse",
+  copyName: "Copier le nom et la ville",
+  copied: "Copié",
+  ok: "Juste",
+  error: "Erreur",
+  unsure: "Je ne sais pas",
+  whatIsWrong: "Qu'est-ce qui est faux ?",
+  note: "Ce que tu as trouvé (facultatif)",
+  confirm: "Confirmer",
+  cancel: "Annuler",
+  failed: "Erreur.",
+};
+export const NOTE_CHARS = 500;
+const SITE_WRONG = "Le site : il n'existe pas, est fermé ou est mal placé";
+const SETTLE_MS = 400;
+
+/** An answer cannot be taken back: a click is not one when it is the second of a double click, or lands on a card
+ * that has just arrived under the pointer. A key press gives a click of detail 0, and is always taken. */
+export const swallowedClick = (detail: number, sinceArrivalMs: number) => detail > 1 || (detail === 1 && sinceArrivalMs < SETTLE_MS);
+
 const own = <T>(table: Record<string, T>, key: string): T | undefined => (Object.hasOwn(table, key) ? table[key] : undefined);
 const word = (table: Record<string, string>, key: string) => own(table, key) ?? key;
 
@@ -136,7 +161,7 @@ export function capacityLines(capacities: Capacity[]): { id: number; text: strin
     .map((c) => ({
       id: c.id,
       text: `${c.product.charAt(0).toUpperCase()}${c.product.slice(1)} : ${volumeWords(c)}, ${word(BASIS, c.basis)}${c.year === null ? "" : ` de ${c.year}`}`,
-      warning: c.times_next === null ? null : `${digits.format(c.times_next)} fois le volume de l'usine suivante sur la carte : à vérifier en premier.`,
+      warning: c.times_next === null ? null : `${c.times_next.toLocaleString("fr-FR")} fois le volume de l'usine suivante sur la carte : à vérifier en premier.`,
     }));
 }
 
@@ -144,7 +169,7 @@ export function capacityLines(capacities: Capacity[]): { id: number; text: strin
 export function unknownVolumes(capacities: Capacity[]): string | null {
   const known = new Set(capacities.filter(hasFigure).map((c) => c.product));
   const unknown = [...new Set(capacities.map((c) => c.product))].filter((p) => !known.has(p));
-  return unknown.length > 0 ? `Fabrique aussi, volume inconnu : ${unknown.join(", ")}` : null;
+  return unknown.length > 0 ? `Fabrique${known.size > 0 ? " aussi" : ""}, volume inconnu : ${unknown.join(", ")}` : null;
 }
 
 // --- the sources ------------------------------------------------------------------------------------------
@@ -156,18 +181,26 @@ function dayWords(iso: string): string {
   return `${day === 1 ? "1er" : day} ${month} ${m[1]}`;
 }
 
-/** One line per publisher, with the latest day it was read and its addresses. */
-export function sourceLines(sources: Source[]): { publisher: string; text: string; urls: string[] }[] {
+/** Each address once, whoever published it and whenever it was read. */
+export const addresses = (sources: Source[]) => [...new Set(sources.map((s) => s.url))];
+
+/** One line per publisher, with its number of pages and the latest day it was read. */
+export function sourceLines(sources: Source[]): { publisher: string; text: string }[] {
   return [...new Set(sources.map((s) => s.publisher))].map((publisher) => {
     const theirs = sources.filter((s) => s.publisher === publisher);
-    const urls = [...new Set(theirs.map((s) => s.url))];
+    const urls = addresses(theirs);
     const latest = theirs.map((s) => s.read_on).sort().at(-1)!;
     const pages = urls.length > 1 ? `, ${urls.length} pages` : "";
-    return { publisher, text: `${publisher}${pages}, lu le ${dayWords(latest)}`, urls };
+    return { publisher, text: `${publisher}${pages}, lu le ${dayWords(latest)}` };
   });
 }
 
 // --- the question and the week ----------------------------------------------------------------------------
+/** What « Erreur » offers: the site, or one of the figures shown, in the words of its line. */
+export function wrongChoices(card: Card): { id: "site" | number; text: string }[] {
+  return [{ id: "site", text: SITE_WRONG }, ...capacityLines(card.capacities).map(({ id, text }) => ({ id, text }))];
+}
+
 export function question(kind: string): string {
   const subject = kind === "plant" || kind === "refinery" ? "Cette usine existe-t-elle" : "Ce site existe-t-il";
   return `${subject} bien à cet endroit, avec ces produits et ces volumes ?`;
