@@ -478,7 +478,7 @@ def test_review_gives_the_cards_of_the_week(settings: Settings, client: TestClie
         "kind": "plant", "verdict": None,
         "capacities": [{"id": capacity_of(db, one), "product": "méthanol", "value": 100.0, "value_low": None,
                         "value_high": None, "unit": "kt/y", "year": 2025, "basis": "capacity",
-                        "process": "gaz naturel"}],
+                        "process": "gaz naturel", "times_next": None}],
         "sources": [{"url": "https://www.epa.gov/x", "publisher": "Test", "read_on": READ_ON, "reliability": 0.9},
                     {"url": "https://www.bbc.com/x", "publisher": "Test", "read_on": READ_ON,
                      "reliability": store.source_reliability("https://www.bbc.com/x")}],
@@ -650,3 +650,165 @@ def test_map_backup_kept_seven_and_never_blocks_the_daily_one(settings: Settings
     assert list_backups(settings.backup_dir)[-1] != newest
     assert list_backups(settings.backup_dir, "carte") == kept  # no empty copy pushes a good one out
     assert "DatabaseError" in caplog.text and "long enough" not in caplog.text
+
+
+# --- a registry's declaration is its author's ----------------------------------------------------------------
+def declared_sites(db: Database, n: int) -> list[int]:
+    with db.transaction() as conn:
+        found = [declared(conn, f"Plant {i}", value=10) for i in range(n)]
+    checked(db)
+    return found
+
+
+def atlas_db_in(folder: Path) -> Database:
+    folder.mkdir()
+    return atlas_db(folder)
+
+
+def confidences(db: Database, sites_: list[int]) -> set[str]:
+    with db.connect() as conn:
+        return {row[0] for table, column in (("atlas_sites", "id"), ("atlas_capacities", "site_id"))
+                for row in conn.execute(f"SELECT confidence FROM {table} WHERE {column} IN "  # noqa: S608
+                                        f"({', '.join('?' * len(sites_))})", sites_)}
+
+
+def test_one_error_leaves_a_registry_batch_as_it_was(tmp_path: Path) -> None:
+    db = atlas_db(tmp_path)
+    one, *others = declared_sites(db, 4)
+    draw(db)
+    answer(db, card(db, one), "error", capacity_of(db, one))
+    assert state(db, one) == "new" and confidences(db, others) == {"medium"}
+    with db.transaction() as conn:
+        checks.run_checks(conn, None, NOW)
+        atlas_export.export(conn, tmp_path / "out", NOW)
+    exported = atlas_export.load_export(tmp_path / "out")
+    assert one not in [c["site_id"] for c in exported["capacities"]]
+    assert state(db, one) == "new" and "low" not in [c["confidence"] for c in exported["capacities"]]
+
+
+def test_second_site_in_error_sends_a_registry_batch_to_be_read_again(tmp_path: Path) -> None:
+    db = atlas_db(tmp_path)
+    one, two, *others = declared_sites(db, 4)
+    draw(db, "2026-W50")
+    draw(db)
+    answer(db, card(db, one, "2026-W50"), "error", capacity_of(db, one))
+    answer(db, card(db, two, "2026-W50"), "ok")
+    assert state(db, one) == "reviewed"
+    answer(db, card(db, one), "error")  # the same site again: still one site in error
+    assert state(db, one) == "reviewed" and confidences(db, others) == {"medium"}
+    answer(db, card(db, two), "error", capacity_of(db, two))  # the batch of the capacity named
+    assert state(db, one) == "rereview" and confidences(db, others) == {"low"}
+
+
+@pytest.mark.parametrize("kind", ["research", "energy", "manual"])
+def test_one_error_in_a_read_batch_sends_it_at_once(tmp_path: Path, kind: str) -> None:
+    db = atlas_db(tmp_path)
+    one, two = sites(db, 2)
+    with db.transaction() as conn:
+        conn.execute("UPDATE atlas_batches SET kind = ?", (kind,))
+    draw(db)
+    answer(db, card(db, one), "error")
+    assert state(db, one) == "rereview" and confidences(db, [two]) == {"low"}
+
+
+# --- figures out of line -------------------------------------------------------------------------------------
+def figures(db: Database, *amounts: float, unit: str = "kt/y", **more: Any) -> list[int]:
+    """One checked site per amount; returns the capacities."""
+    with db.transaction() as conn:
+        found = []
+        for i, amount in enumerate(amounts):
+            site = add_test_site(conn, name=f"Works {unit} {i}")
+            found.append(add_test_capacity(conn, site, amount, unit, **more))
+    checked(db)
+    return found
+
+
+def outliers(db: Database) -> dict[int, int]:
+    with db.connect() as conn:
+        return checks.out_of_line(conn)
+
+
+def test_out_of_line_compares_in_the_product_unit(tmp_path: Path) -> None:
+    db = atlas_db(tmp_path)
+    figures(db, 1, 2, 3)
+    [top, second] = figures(db, 2_950_000, 100_000, unit="t/y")  # 2950 and 100 kt/y
+    assert outliers(db) == {top: 29} and second not in outliers(db)
+
+
+def test_out_of_line_needs_five_figures_and_ten_times(tmp_path: Path) -> None:
+    db = atlas_db(tmp_path)
+    figures(db, 10, 10, 10, 1000)
+    assert outliers(db) == {}  # four figures
+    figures(db, 111, unit="t/y")  # a fifth, in another unit
+    assert list(outliers(db).values()) == [100]
+    other = atlas_db_in(tmp_path / "nine")
+    figures(other, 10, 10, 10, 10, 90)
+    assert outliers(other) == {}
+
+
+def test_out_of_line_is_by_product_and_basis_and_one_figure_a_plant(tmp_path: Path) -> None:
+    db = atlas_db(tmp_path)
+    figures(db, 1, 1, 1, 1)
+    figures(db, 100, basis="production")
+    figures(db, 100, product="ammonia")
+    assert outliers(db) == {}
+    [top] = figures(db, 100)
+    with db.transaction() as conn:  # an earlier year of the same plant is not « the next one »
+        site = conn.execute("SELECT site_id FROM atlas_capacities WHERE id = ?", (top,)).fetchone()[0]
+        add_test_capacity(conn, site, 90, "kt/y", year=2020)
+    checked(db)
+    assert outliers(db) == {top: 100}
+
+
+@pytest.mark.parametrize("sql", [
+    "UPDATE atlas_capacities SET check_state = 'failed' WHERE id = :top",
+    "UPDATE atlas_sites SET check_state = 'failed' WHERE id = (SELECT site_id FROM atlas_capacities WHERE id = :top)",
+    "UPDATE atlas_sites SET merged_into = 1 WHERE id = (SELECT site_id FROM atlas_capacities WHERE id = :top)",
+])
+def test_out_of_line_ignores_what_left_the_map(tmp_path: Path, sql: str) -> None:
+    db = atlas_db(tmp_path)
+    *_, top = figures(db, 10, 10, 10, 10, 10, 1000)
+    assert list(outliers(db)) == [top]
+    with db.transaction() as conn:
+        conn.execute(sql, {"top": top})
+    assert outliers(db) == {}
+
+
+def test_out_of_line_site_is_drawn_before_a_research_one(tmp_path: Path) -> None:
+    db = atlas_db(tmp_path)
+    capacities = figures(db, *[10] * 30, 1000)
+    top = int(value(db, "SELECT site_id FROM atlas_capacities WHERE id = ?", capacities[-1]))
+    with db.transaction() as conn:
+        batch = store.batch_for(conn, kind="registry", origin="registry", product_key="methanol", zone="europe",
+                                report_sha256=None, now=NOW)
+        conn.execute("UPDATE atlas_sites SET batch_id = ? WHERE id = ?", (batch, top))
+        conn.execute("UPDATE atlas_batches SET kind = 'research' WHERE id <> ?", (batch,))
+    assert draw(db)[0] == top
+
+
+def test_card_says_times_next(settings: Settings, client: TestClient, csrf: str) -> None:
+    db = store.open_db(settings, create=True)
+    *_, top = figures(db, 10, 10, 10, 10, 295)
+    said = {c["id"]: c["times_next"] for card_ in client.get("/api/atlas/review").json()["sites"]
+            for c in card_["capacities"]}
+    assert said[top] == 29 and len(said) == 5 and [v for k, v in said.items() if k != top] == [None] * 4
+
+
+def test_check_says_the_figures_out_of_line(settings: Settings, capsys: pytest.CaptureFixture[str]) -> None:
+    db = store.open_db(settings, create=True)
+    args = cli.build_parser().parse_args(["atlas", "check"])
+    figures(db, 10, 10, 10, 10, 10)
+    atlas_cli.cmd_atlas(settings, args)
+    assert "hors norme" not in capsys.readouterr().out
+    [top] = figures(db, 295, unit="kt/y")
+    atlas_cli.cmd_atlas(settings, args)  # no exit: the command succeeds as before
+    lines = capsys.readouterr().out.splitlines()
+    at = lines.index("Volumes hors norme, à relire en premier : 1")
+    assert lines[at - 1].startswith("Contrôles : 6 sites validés, 0 en échec")
+    assert lines[at + 1] == "  méthanol : Works kt/y 0 (FR), 29 fois le suivant"
+    assert value(db, "SELECT check_state || confidence FROM atlas_capacities WHERE id = ?", top) == "okmedium"
+    draw(db)
+    site = int(value(db, "SELECT site_id FROM atlas_capacities WHERE id = ?", top))
+    answer(db, card(db, site), "ok")
+    atlas_cli.cmd_atlas(settings, args)
+    assert "hors norme" not in capsys.readouterr().out

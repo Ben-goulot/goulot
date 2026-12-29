@@ -126,7 +126,7 @@ Tests (`tests/security/test_xlsx_reader.py`) : `test_only_two_sources_may_send_x
 ### Fichiers et données
 
 - Emplacements dans `docs/UPDATES.md`. Dossiers en 0700, fichiers en 0600.
-- Sauvegarde quotidienne par l'API de sauvegarde de SQLite ; 7 conservées, plus les sauvegardes de bascule décrites dans `docs/UPDATES.md`. Les données privées y restent chiffrées.
+- Sauvegarde quotidienne par l'API de sauvegarde de SQLite ; 7 conservées, plus les sauvegardes de bascule décrites dans `docs/UPDATES.md`. Les données privées y restent chiffrées. Sur un Mac qui a une carte mondiale, sa base est copiée en même temps, 7 copies gardées aussi.
 - Aucune donnée de l'utilisateur dans le dépôt, surtout s'il est public : ni ses CAS, ni ses chaînes, ni ses réglages, ni ses réponses IA enregistrées. Les jeux de test n'utilisent que les 3 CAS de test.
 
 ### Chaîne logicielle

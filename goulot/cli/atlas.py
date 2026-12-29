@@ -293,7 +293,22 @@ def _us_volumes(settings: Settings, db: Database) -> None:
         print(f"Mis de côté : {', '.join(said)}.")
 
 
-def _say_checks(report: checks.CheckReport, names: dict[str, str]) -> None:
+def _out_of_line(conn: sqlite3.Connection, names: dict[str, str]) -> list[str]:
+    """One line per figure out of line whose site nobody has found right yet."""
+    lines = []
+    for capacity, times in checks.out_of_line(conn).items():
+        row = conn.execute(
+            "SELECT c.product_key, s.name, s.country_iso2 FROM atlas_capacities c JOIN atlas_sites s "
+            "ON s.id = c.site_id WHERE c.id = ? AND NOT EXISTS (SELECT 1 FROM atlas_reviews r "
+            "WHERE r.site_id = s.id AND r.verdict = 'ok')", (capacity,)).fetchone()
+        if row:
+            product = one_line(names.get(row["product_key"], row["product_key"]), 80)
+            lines.append(f"{product} : {one_line(row['name'], 60)} ({one_line(row['country_iso2'], 2)}), "
+                         f"{times} fois le suivant")
+    return sorted(lines)
+
+
+def _say_checks(report: checks.CheckReport, names: dict[str, str], odd: list[str]) -> None:
     failed = len({f.site_id for f in report.failed if f.code in (*checks.SITE_CODES, checks.REVIEW_ERROR)})
     over = len(report.over_total)
     aside = sum(f.code == "unit_unknown" for f in report.failed)
@@ -302,6 +317,10 @@ def _say_checks(report: checks.CheckReport, names: dict[str, str]) -> None:
     print(f"\nContrôles : {_several(report.ok, 'site validé', 'sites validés')}, {failed} en échec{capacities}, "
           f"{_several(len(report.duplicates), 'doublon probable', 'doublons probables')}, "
           f"{_several(over, 'produit', 'produits')} au-dessus du total mondial{listed}.")
+    if odd:
+        print(f"Volumes hors norme, à relire en premier : {len(odd)}")
+        for line in odd:
+            print(f"  {line}")
     if report.contradictions or report.unknown_status:
         print(f"À revoir : {_several(report.contradictions, 'site', 'sites')} avec une contradiction, "
               f"{_several(report.unknown_status, 'site', 'sites')} à l'état non précisé.")
@@ -325,11 +344,12 @@ def _check(settings: Settings) -> None:
         with db.connect() as conn:
             names = {r["key"]: json.loads(r["names_json"]).get("fr", r["key"]) for r in
                      conn.execute("SELECT key, names_json FROM atlas_products")}
+            odd = _out_of_line(conn, names)
     except sqlite3.Error as exc:
         print(f"La carte n'a pas pu enregistrer les contrôles ({one_line(exc, 200)}). Rien n'est perdu : relancez "
               "`./bin/goulot atlas check`.")
         return
-    _say_checks(report, names)
+    _say_checks(report, names, odd)
 
 
 def _registries(settings: Settings, country: str) -> None:

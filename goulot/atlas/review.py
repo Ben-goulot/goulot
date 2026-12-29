@@ -1,5 +1,5 @@
 """The weekly review of the map: ten sites are drawn, the person says of each whether it is right. An error takes the
-site, or the figure, out of the export and sends the whole batch it came from to be read again.
+site, or the figure, out of the export and, when the reading is in doubt, sends its whole batch to be read again.
 
 The draw depends on the base and on the week only, never on chance: whoever computes it gets the same. The queries
 name their columns: the installed app reads a base that a newer working copy may have migrated further."""
@@ -76,7 +76,8 @@ def _owed(conn: Connection, batch_id: int, drawable: set[int]) -> set[int]:
 
 def _ranked(conn: Connection, week: str) -> list[int]:
     """Every drawable site, in the order of the week's draw: those of a batch to read again, then those never
-    reviewed (« je ne sais pas » is not a review), then those reviewed, the longest ago first."""
+    reviewed (« je ne sais pas » is not a review; a figure out of line first), then those reviewed, the longest ago
+    first."""
     drawable = _drawable(conn)
     owed: set[int] = set()
     for row in conn.execute("SELECT id FROM atlas_batches WHERE review_state = 'rereview'").fetchall():
@@ -89,13 +90,18 @@ def _ranked(conn: Connection, week: str) -> list[int]:
         "SELECT site_id FROM atlas_capacities "
         "WHERE value IS NOT NULL OR value_low IS NOT NULL OR value_high IS NOT NULL")}
 
+    odd = checks.out_of_line(conn)
+    odd_sites = {site for capacity, site in conn.execute("SELECT id, site_id FROM atlas_capacities") if capacity in odd}
+
     def rank(site: int) -> tuple[int, str, str]:
         order = hashlib.sha256(f"{week}:{site}".encode()).hexdigest()
         if site in owed:
             return 0, "", order
         if site in reviewed:
             return 2, reviewed[site], order
-        return 1, "0" if kinds[site] in READ_KINDS else "1" if site in with_volume else "2", order
+        if site in odd_sites:
+            return 1, "0", order
+        return 1, "1" if kinds[site] in READ_KINDS else "2" if site in with_volume else "3", order
 
     return sorted(drawable, key=rank)
 
@@ -172,6 +178,17 @@ def _close_read_batches(conn: Connection, site_id: int) -> None:
             _restore_confidence(conn, row[0])
 
 
+def _reading_in_doubt(conn: Connection, batch_id: int) -> bool:
+    """Whether an error says something of the whole batch. What an AI or a hand read is in doubt at once. A registry
+    is read by code, so a wrong declaration is its author's: only a second site in error puts the reading in doubt."""
+    if conn.execute("SELECT kind FROM atlas_batches WHERE id = ?", (batch_id,)).fetchone()[0] != "registry":
+        return True
+    return bool(conn.execute(
+        "SELECT COUNT(DISTINCT r.site_id) FROM atlas_reviews r JOIN atlas_sites s ON s.id = r.site_id "
+        "LEFT JOIN atlas_capacities c ON c.id = r.capacity_id "
+        "WHERE r.verdict = 'error' AND COALESCE(c.batch_id, s.batch_id) = ?", (batch_id,)).fetchone()[0] > 1)
+
+
 def answer(conn: Connection, review_id: int, verdict: Verdict, capacity_id: int | None, note: str,
            now: datetime) -> None:
     """In the caller's write transaction. `capacity_id` goes with « error » only: that figure alone is wrong."""
@@ -199,11 +216,13 @@ def answer(conn: Connection, review_id: int, verdict: Verdict, capacity_id: int 
     elif verdict == "error":
         table, row_id = ("atlas_sites", site_id) if capacity_id is None else ("atlas_capacities", capacity_id)
         _set_issue(conn, table, row_id, note)
-        _read_again(conn, batch_id)
+        if _reading_in_doubt(conn, batch_id):
+            _read_again(conn, batch_id)
 
 
 # --- the screen -------------------------------------------------------------------------------------------
-def _card(conn: Connection, review_id: int, site_id: int, verdict: str | None) -> dict[str, Any]:
+def _card(conn: Connection, review_id: int, site_id: int, verdict: str | None,
+          odd: dict[int, int]) -> dict[str, Any]:
     site = conn.execute("SELECT name, operator, country_iso2, city, lat, lon, precision, status, kind "
                         "FROM atlas_sites WHERE id = ?", (site_id,)).fetchone()
     capacities = []
@@ -215,6 +234,7 @@ def _card(conn: Connection, review_id: int, site_id: int, verdict: str | None) -
         item = dict(row)
         key = item.pop("product_key")
         item["product"] = json.loads(item.pop("names_json")).get("fr", key)
+        item["times_next"] = odd.get(item["id"])
         capacities.append(item)
     sources = [dict(row) for row in conn.execute(
         "SELECT url, publisher, read_on, reliability FROM atlas_sources WHERE id IN "
@@ -229,7 +249,8 @@ def _card(conn: Connection, review_id: int, site_id: int, verdict: str | None) -
 def week_review(conn: Connection, week: str) -> dict[str, Any]:
     """The cards of the week's draw as the screen shows them, with the mentions the licences ask for."""
     rows = conn.execute("SELECT id, site_id, verdict FROM atlas_reviews WHERE week = ? ORDER BY id", (week,)).fetchall()
-    cards = [_card(conn, row["id"], row["site_id"], row["verdict"]) for row in rows]
+    odd = checks.out_of_line(conn)
+    cards = [_card(conn, row["id"], row["site_id"], row["verdict"], odd) for row in rows]
     notices = [entry["attribution"] for entry in store.atlas_config()["sources"] if "attribution" in entry]
     return {"week": week, "answered": sum(card["verdict"] is not None for card in cards), "sites": cards,
             "notices": notices}

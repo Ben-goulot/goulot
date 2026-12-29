@@ -49,6 +49,7 @@ ISLAND_MAX_KM = 50  # the embedded borders lack the small islands
 DUPLICATE_KM = 5
 CITY_DUPLICATE_KM = 30  # one of the two is not placed exactly
 OVER_TOTAL = 1.10
+OUTLIER_FIGURES, OUTLIER_TIMES = 5, 10  # « out of line » needs that many figures, and that far above the next one
 # Territories the embedded borders draw inside another country's outline. A country with no outline at all (Gibraltar,
 # Cocos Islands…) has no check of the position.
 OUTLINE_OF = {"GF": "FR", "GP": "FR", "MQ": "FR", "RE": "FR", "YT": "FR", "SJ": "NO", "CX": "AU", "BQ": "NL",
@@ -349,6 +350,31 @@ def _over_total(conn: Connection, counted: set[int], plants: Mapping[int, int]) 
                 found.append(product["key"])
                 break
     return tuple(found)
+
+
+def out_of_line(conn: Connection) -> dict[int, int]:
+    """capacity -> how many times the next figure, for the greatest of its product and basis when it stands far above.
+    A wrong unit or a digit too many looks like this, and so does a true giant: it is for a person to say, nothing
+    fails. One figure per plant, its greatest: another year of the same plant is not « the next one »."""
+    groups: dict[tuple[str, str], dict[int, tuple[float, int]]] = {}  # product, basis -> site -> (figure, capacity)
+    for row in conn.execute(
+            "SELECT c.id, c.site_id, c.product_key, c.basis, c.value, c.unit, c.form, p.unit AS product_unit, "
+            "p.form_factors_json FROM atlas_capacities c JOIN atlas_products p ON p.key = c.product_key "
+            "JOIN atlas_sites s ON s.id = c.site_id WHERE c.value IS NOT NULL AND c.check_state <> 'failed' "
+            "AND s.check_state <> 'failed' AND s.merged_into IS NULL ORDER BY c.id"):
+        value = converted(row["value"], row, row["product_unit"], json.loads(row["form_factors_json"]))
+        if value is None:
+            continue
+        sites = groups.setdefault((row["product_key"], row["basis"]), {})
+        if value > sites.get(row["site_id"], (0.0, 0))[0]:
+            sites[row["site_id"]] = (value, row["id"])
+    found = {}
+    for sites in groups.values():
+        if len(sites) >= OUTLIER_FIGURES:
+            (top, capacity), (following, _) = sorted(sites.values(), reverse=True)[:2]
+            if top >= OUTLIER_TIMES * following:
+                found[capacity] = int(top / following)
+    return found
 
 
 # --- the run ----------------------------------------------------------------------------------------------
