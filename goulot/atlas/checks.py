@@ -57,6 +57,8 @@ OUTLINE_OF = {"GF": "FR", "GP": "FR", "MQ": "FR", "RE": "FR", "YT": "FR", "SJ": 
 # The codes a run replaces; the other notes of `issues_json` are left as they are.
 SITE_CODES = ("no_reliable_source", "wrong_country", "far_offshore")
 OWNED = frozenset({*SITE_CODES, "unit_unknown", "probable_duplicate"})
+# Written by the weekly review (`review.py`), never removed here: the row stays failed until it is corrected.
+REVIEW_ERROR = "review_error"
 DUPLICATE_REASONS = {"registry_id": "même numéro de registre", "local_name": "même nom local",
                      "operator": "même exploitant", "group": "même groupe"}
 
@@ -372,7 +374,11 @@ def _write(conn: Connection, table: str, row_id: int, state: str, trust: str, no
                  "WHERE id = ?", (state, trust, json.dumps(notes, ensure_ascii=False), row_id))
 
 
-def _check_capacities(conn: Connection, names: Mapping[int, SiteView]) -> list[Failure]:
+def _reviewed_wrong(notes: list[dict[str, Any]]) -> dict[str, Any] | None:
+    return next((n for n in notes if n.get("code") == REVIEW_ERROR), None)
+
+
+def _check_capacities(conn: Connection, names: Mapping[int, SiteView], read_again: set[int]) -> list[Failure]:
     """A capacity keeps a single source, so its confidence is not worked out again: the failure keeps the former one
     (« was »), put back when the cause disappears. A capacity without value has nothing to convert."""
     failures = []
@@ -388,8 +394,10 @@ def _check_capacities(conn: Connection, names: Mapping[int, SiteView]) -> list[F
         trust = before["was"] if before else row["confidence"]
         amounts = [row[c] for c in ("value", "value_low", "value_high") if row[c] is not None]
         factors = json.loads(row["form_factors_json"])
+        wrong = _reviewed_wrong(kept) is not None
+        low = wrong or row["batch_id"] in read_again
         if not amounts or converted(amounts[0], row, row["product_unit"], factors) is not None:
-            _write(conn, "atlas_capacities", row["id"], "ok", trust, kept)
+            _write(conn, "atlas_capacities", row["id"], "failed" if wrong else "ok", "low" if low else trust, kept)
             continue
         form = f", forme {row['form']}" if row["form"] else ""
         product = json.loads(row["names_json"]).get("fr", row["product_key"])
@@ -416,6 +424,7 @@ def run_checks(conn: Connection, borders: list[dict[str, Any]] | None, now: date
             # `other`: what the shares read, never the French sentence.
             pairs.setdefault(one, []).append({"code": "probable_duplicate", "detail": said, "other": other})
     words = product_words(conn)
+    read_again = {row[0] for row in conn.execute("SELECT id FROM atlas_batches WHERE review_state = 'rereview'")}
     failures: list[Failure] = []
     ok, counted, contradicted, unknown = 0, set(), set(), 0
     for view, row in sites:
@@ -427,7 +436,10 @@ def run_checks(conn: Connection, borders: list[dict[str, Any]] | None, now: date
             contradicted.add(view.id)
         unknown += "status_unknown" in codes
         notes += [{"code": i.code, "detail": i.detail} for i in problems] + pairs.get(view.id, [])
-        trust = "low" if problems else confidence(mine, view.operator, view.group, words)
+        if wrong := _reviewed_wrong(notes):
+            problems.append(Issue(REVIEW_ERROR, str(wrong.get("detail") or "sans note")))
+        low = problems or row["batch_id"] in read_again  # a batch being read again stays low
+        trust = "low" if low else confidence(mine, view.operator, view.group, words)
         _write(conn, "atlas_sites", view.id, "failed" if problems else "ok", trust, notes)
         failures += [Failure(i.code, view.id, view.name, view.country_iso2, i.detail) for i in problems]
         if not problems:
@@ -435,11 +447,11 @@ def run_checks(conn: Connection, borders: list[dict[str, Any]] | None, now: date
             if row["status"] not in ("project", "closed"):
                 counted.add(view.id)
     names = {view.id: view for view, _ in sites}
-    failures += _check_capacities(conn, names)
+    failures += _check_capacities(conn, names, read_again)
     for row in conn.execute("SELECT site_id, issues_json FROM atlas_capacities"):
         if row["site_id"] in names and any(n.get("code") == "contradiction" for n in json.loads(row["issues_json"])):
             contradicted.add(row["site_id"])
-    order = [*SITE_CODES, "unit_unknown"]
+    order = [*SITE_CODES, REVIEW_ERROR, "unit_unknown"]
     failures.sort(key=lambda f: (order.index(f.code), f.site_id))
     plants = plant_heads((first, second) for first, second, _ in duplicates)
     return CheckReport(ok=ok, failed=tuple(failures), duplicates=tuple(duplicates),

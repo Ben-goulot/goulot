@@ -31,7 +31,8 @@ SITE_STATES = (("pending", "à contrôler", "à contrôler"), ("ok", "validé", 
                ("failed", "en échec", "en échec"))
 # Reasons of a failure, as said to the user.
 REASONS = {"no_reliable_source": "aucune source fiable", "wrong_country": "mauvais pays",
-           "far_offshore": "trop loin en mer", "unit_unknown": "capacité sans unité comparable"}
+           "far_offshore": "trop loin en mer", "unit_unknown": "capacité sans unité comparable",
+           checks.REVIEW_ERROR: "erreur vue à la relecture"}
 MAX_FAILURE_LINES = 20
 # What a share is a share of, and where it is missing, as said to the user.
 SHARE_OF = {"capacity": "de la capacité mondiale", "production": "de la production mondiale",
@@ -293,7 +294,7 @@ def _us_volumes(settings: Settings, db: Database) -> None:
 
 
 def _say_checks(report: checks.CheckReport, names: dict[str, str]) -> None:
-    failed = len({f.site_id for f in report.failed if f.code in checks.SITE_CODES})
+    failed = len({f.site_id for f in report.failed if f.code in (*checks.SITE_CODES, checks.REVIEW_ERROR)})
     over = len(report.over_total)
     aside = sum(f.code == "unit_unknown" for f in report.failed)
     capacities = f", {_several(aside, 'capacité écartée', 'capacités écartées')}" if aside else ""

@@ -475,7 +475,7 @@ def test_flows_migration_applies_to_a_base_already_at_0008(tmp_path: Path) -> No
         if not script.name.startswith("0004_"):
             shutil.copy(script, older)
     db = Database(tmp_path / "carte.sqlite")
-    assert db.migrate(older) == [1, 2, 3, 8]
+    assert db.migrate(older) == [1, 2, 3, 5, 8]
     with db.transaction() as conn:
         store.sync_products(conn, fixture_products(), NOW)
         before = everything(conn)

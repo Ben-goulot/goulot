@@ -14,6 +14,7 @@ from apscheduler.schedulers.base import BaseScheduler
 
 from goulot.api.app import create_app
 from goulot.api.context import AppContext, build_context
+from goulot.atlas import spend as atlas_spend
 from goulot.chain import usgs_table
 from goulot.db.backup import backup, last_backup_age
 from goulot.pipeline import cycle
@@ -60,6 +61,16 @@ def _backup_if_due(ctx: AppContext) -> None:
     if age is None or age > (BACKUP_INTERVAL_HOURS - 1) * 3600:
         path = backup(ctx.db, ctx.settings.backup_dir)
         log.info("daily backup written: %s", path.name)
+        _backup_map(ctx)
+
+
+def _backup_map(ctx: AppContext) -> None:
+    """The map's base, beside the app's and after it: it must never stop the app's copy, nor the server."""
+    try:
+        if ctx.settings.atlas_db_path.exists():
+            backup(atlas_spend.read_only(ctx.settings.atlas_db_path), ctx.settings.backup_dir, label="carte")
+    except Exception as exc:
+        log.warning("map backup failed: %s", type(exc).__name__)
 
 
 def schedule(scheduler: BaseScheduler, ctx: AppContext, watch: bool) -> None:

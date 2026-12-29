@@ -1,4 +1,5 @@
-"""The map's AI spend of the month, as the installed app reads it for its weekly point.
+"""What the installed app reads of the map's base: the AI spend of the month and the sites to review, for its weekly
+point, and the base itself for its daily copy.
 
 On its own, without the rest of `goulot.atlas`: that package keeps growing, and an error in it must never stop
 `goulot start`."""
@@ -7,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import sqlite3
+from pathlib import Path
 
 from goulot.db.connection import Database
 from goulot.llm.budget import Budget
@@ -27,6 +29,24 @@ class _ReadOnly(Database):
 
     def fix_permissions(self) -> None:
         pass
+
+
+def read_only(path: Path) -> Database:
+    return _ReadOnly(path)
+
+
+def sites_to_review(settings: Settings, clock: Clock) -> int:
+    """What is left of the week's review; 0 without a map, or whatever goes wrong with it."""
+    try:
+        if not settings.atlas_db_path.exists():
+            return 0
+        from goulot.atlas import review  # the map's code: only here, where its failure costs one line
+
+        with _ReadOnly(settings.atlas_db_path).connect() as conn:
+            return review.pending_count(conn, review.current_week(clock))
+    except Exception as exc:
+        log.warning("map review unreadable: %s", type(exc).__name__)
+        return 0
 
 
 def month_spend(settings: Settings, clock: Clock) -> tuple[float, float] | None:

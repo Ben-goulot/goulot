@@ -202,6 +202,7 @@ def notify(ctx: AppContext, now: datetime, changed: Sequence[tuple[str, object]]
     map_spend = atlas_spend.month_spend(ctx.settings, ctx.clock)  # the map's own base, read only
     if map_spend is not None:
         spend["atlas"] = map_spend
+    map_sites = atlas_spend.sites_to_review(ctx.settings, ctx.clock)
     with ctx.db.transaction() as conn:
         last_audit = int(get_setting(conn, "alerts_last_audit_id") or 0)
         serious = serious_event(conn)
@@ -215,7 +216,7 @@ def notify(ctx: AppContext, now: datetime, changed: Sequence[tuple[str, object]]
             *service.budget_alerts(conn, mode, now, serious, raise_headroom(ctx.budget)),
             *service.health_alerts(conn, now),
         ]
-        weekly = weekly_health.compose(conn, now, spend)  # the Monday health point, once a week
+        weekly = weekly_health.compose(conn, now, spend, map_sites)  # the Monday health point, once a week
         if weekly is not None:
             alerts.append(weekly)
         top = conn.execute("SELECT COALESCE(MAX(id), 0) FROM audit_log").fetchone()[0]

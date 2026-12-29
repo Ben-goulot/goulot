@@ -1,5 +1,5 @@
-"""Daily backups with SQLite's backup API; 7 kept. Private data stays encrypted in them, and the master key
-is never in the database (docs/SECURITY.md, files and data)."""
+"""Daily backups with SQLite's backup API; 7 kept of each label. Private data stays encrypted in them, and the master
+key is never in the database (docs/SECURITY.md, files and data)."""
 
 from __future__ import annotations
 
@@ -20,16 +20,19 @@ def backup(db: Database, backup_dir: Path, keep: int = BACKUPS_KEPT, label: str 
     stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S-%f")
     target = backup_dir / f"{PREFIX}{label}-{stamp}{SUFFIX}"
     touch_private(target)
-    with db.connect() as src:
-        dst = sqlite3.connect(target)
-        try:
-            src.backup(dst)
-            dst.execute("PRAGMA journal_mode = DELETE")
-        finally:
-            dst.close()
+    try:
+        with db.connect() as src:
+            dst = sqlite3.connect(target)
+            try:
+                src.backup(dst)
+                dst.execute("PRAGMA journal_mode = DELETE")
+            finally:
+                dst.close()
+    except BaseException:
+        target.unlink(missing_ok=True)  # an empty or partial copy must never push a good one out
+        raise
     make_private(target)
-    if label == "daily":
-        rotate(backup_dir, keep)
+    rotate(backup_dir, keep, label)
     return target
 
 
@@ -39,8 +42,8 @@ def list_backups(backup_dir: Path, label: str = "daily") -> list[Path]:
     return sorted(backup_dir.glob(f"{PREFIX}{label}-*{SUFFIX}"))
 
 
-def rotate(backup_dir: Path, keep: int) -> None:
-    for old in list_backups(backup_dir)[:-keep]:
+def rotate(backup_dir: Path, keep: int, label: str = "daily") -> None:
+    for old in list_backups(backup_dir, label)[:-keep]:
         old.unlink()
 
 

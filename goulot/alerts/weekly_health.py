@@ -44,10 +44,11 @@ def _silent_line(s: SourceHealth, now: datetime) -> str:
     return f"{s.name} (ne répond plus depuis {days} jour{'s' if days > 1 else ''})"
 
 
-def compose(conn: sqlite3.Connection, now: datetime, spend: Mapping[str, tuple[float, float]]) -> Alert | None:
+def compose(conn: sqlite3.Connection, now: datetime, spend: Mapping[str, tuple[float, float]],
+            map_sites: int = 0) -> Alert | None:
     """The point due now, about the week that ended on the previous Sunday; None on Sunday and on Monday before
     08:00. `spend`: {"watch": (spent, cap), "reconstruction": (spent, cap)} of the current month, and "atlas" on a
-    Mac that has a world map."""
+    Mac that has a world map. `map_sites`: the sites of that map left to review."""
     local = now.astimezone()
     if local.weekday() == SUNDAY or (local.weekday() == SEND_DAY and local.hour < SEND_HOUR):
         return None
@@ -83,6 +84,8 @@ def compose(conn: sqlite3.Connection, now: datetime, spend: Mapping[str, tuple[f
         map_spent, map_cap = spend["atlas"]
         spending += f" ; carte mondiale {usd(map_spent)} sur {usd(map_cap)}"
     lines.append(spending + ".")
+    if map_sites:
+        lines.append(f"Carte mondiale : {map_sites} site{'s' if map_sites > 1 else ''} à relire.")
     lines.append("Détail dans Réglages, « Santé de la veille ».")
     year, week, _ = monday.isocalendar()
     return Alert(WEEKLY_KIND, f"health-{year}-W{week:02d}", "\n".join(lines))
