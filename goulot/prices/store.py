@@ -53,6 +53,14 @@ def upsert(conn: sqlite3.Connection, instrument_id: str, points: list[tuple[Any,
     return len(rows)
 
 
+def unit_with_currency(unit: str | None, currency: str | None) -> str:
+    """« CNY/t » whether the currency is stored within the unit or beside it; "" when neither is known."""
+    unit, currency = unit or "", currency or ""
+    if not currency or unit.startswith(currency):
+        return unit
+    return f"{currency}/{unit}" if unit else currency
+
+
 def series(conn: sqlite3.Connection, instrument_id: str, *, since: date | None = None) -> Series | None:
     inst = conn.execute("SELECT * FROM instruments WHERE id = ?", (instrument_id,)).fetchone()
     if inst is None:
@@ -64,7 +72,8 @@ def series(conn: sqlite3.Connection, instrument_id: str, *, since: date | None =
         thin = any(r["volume"] is not None and r["volume"] < MIN_CUSTOMS_VOLUME for r in rows[-6:])
         rank = 4 if thin else rank  # a thin customs series is only a weak index
     points = [(date.fromisoformat(r["day"]), float(r["value"])) for r in rows]
-    return Series(points, rank, inst["frequency"], inst["name"], inst["source"]) if points else None
+    unit = unit_with_currency(inst["unit"], inst["currency"])
+    return Series(points, rank, inst["frequency"], inst["name"], inst["source"], unit) if points else None
 
 
 def links(conn: sqlite3.Connection, material_id: str) -> list[sqlite3.Row]:

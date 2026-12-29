@@ -25,6 +25,7 @@ class Series:
     frequency: str = "daily"  # daily | monthly | customs
     name: str = ""
     source: str = ""  # instrument source (« eia », « us_census_trade »…), « goulot » for an index computed here
+    unit: str = ""  # « USD/bbl », « CNY/t »…, "" for an index or when the source gives none
     dates: list[date] = field(init=False)
 
     def __post_init__(self) -> None:

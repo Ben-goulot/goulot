@@ -64,6 +64,26 @@ def test_series_links_added_and_validated(client: TestClient, ctx: AppContext) -
     assert next(link for link in sheet["links"] if link["instrument_id"] == customs)["validated"] is True
 
 
+def test_a_price_always_goes_with_its_unit_and_currency(client: TestClient, ctx: AppContext) -> None:
+    material_id, _ = prepared(ctx)
+    with ctx.db.transaction() as conn:
+        # As the Chinese exchanges are stored: the quantity in `unit`, the currency apart.
+        a = prices.ensure_instrument(conn, "czce", "ACN", "Acrylonitrile (test)", rank=1, frequency="daily", unit="t",
+                                     currency="CNY")
+        prices.link(conn, material_id, a, "direct", proposed_by="user", validated=True)
+        fill(conn, a, date(2026, 3, 2), [1400.0] * 150)
+        b = prices.ensure_instrument(conn, "fred", "ACN", "Acrylonitrile (sans unité)", rank=2, frequency="daily")
+        prices.link(conn, material_id, b, "direct", proposed_by="user", validated=True)
+    login(client, ctx)
+    (row,) = client.get("/api/markets").json()["materials"]
+    sheet = client.get(f"/api/materials/{material_id}/sheet").json()
+    reliability = client.get(f"/api/reliability?material_id={material_id}").json()
+    assert [x["series"]["unit"] for x in (row, sheet, reliability)] == ["CNY/t"] * 3
+    units = {link["instrument_id"]: link["unit"] for link in sheet["links"]}
+    assert units[a] == "CNY/t" and units[b] == ""  # an unknown unit stays unknown, never guessed
+    assert units["eia:RBRTE"] == "USD/bbl"  # the currency is not said twice
+
+
 def test_reliability_screen(client: TestClient, ctx: AppContext) -> None:
     material_id, _ = prepared(ctx)
     with ctx.db.transaction() as conn:

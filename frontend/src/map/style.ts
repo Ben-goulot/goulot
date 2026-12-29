@@ -125,6 +125,26 @@ export function eventSpot(
   return here.length > 0 ? "corner" : "alone";
 }
 
+/** What is too close on the screen for a sign each gets one for all, at their middle: once done, no two signs are
+ * closer than `gap` pixels. Zooming in parts them, except those of one same spot. */
+export function groupNear<T extends { lat: number; lon: number }>(items: T[], project: (lon: number, lat: number) => { x: number; y: number }, gap: number): { x: number; y: number; items: T[] }[] {
+  let groups: { x: number; y: number; items: T[] }[] = [];
+  for (const item of items) {
+    let added = { ...project(item.lon, item.lat), items: [item] };
+    // Merging moves the sign, which can bring it near another one: again until none is near.
+    for (;;) {
+      const { x, y } = added;
+      const other = groups.find((g) => Math.hypot(g.x - x, g.y - y) < gap);
+      if (!other) break;
+      const [n, m] = [other.items.length, added.items.length];
+      added = { x: (other.x * n + added.x * m) / (n + m), y: (other.y * n + added.y * m) / (n + m), items: [...other.items, ...added.items] };
+      groups = groups.filter((g) => g !== other);
+    }
+    groups.push(added);
+  }
+  return groups;
+}
+
 export const MODE_DASH: Record<string, "sea" | "solid" | "dotted"> = {
   sea: "sea",
   river: "sea",

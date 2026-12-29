@@ -23,6 +23,7 @@ export type SeriesPayload = {
   rank: number;
   frequency: string;
   source?: string;
+  unit?: string;
   points: { day: string; value: number }[];
   change_pct: number | null;
 };
@@ -47,6 +48,18 @@ export const SOURCE_CREDIT: Record<string, string> = {
 
 export function sourceCredit(source: string | undefined): string | null {
   return source ? SOURCE_CREDIT[source] ?? null : null;
+}
+
+const CURRENCY: Record<string, string> = { USD: "$", CNY: "yuans", EUR: "€" };
+const QUANTITY: Record<string, string> = { bbl: "baril", t: "tonne", kg: "kg", mmbtu: "million de BTU", no: "unité" };
+const INDEX_SOURCES = new Set(["goulot", "bls_ppi"]);
+
+/** « $ par baril »: the currency and quantity of a price, said next to it. An index never passes for a price. */
+export function unitLabel(series: { unit?: string; source?: string }): string {
+  const [money, ...rest] = (series.unit ?? "").split("/");
+  if (!money) return INDEX_SOURCES.has(series.source ?? "") ? "indice, sans devise" : "devise non indiquée par la source";
+  const quantity = rest.join("/");
+  return `${CURRENCY[money] ?? money}${quantity ? ` par ${QUANTITY[quantity.toLowerCase()] ?? quantity}` : ""}`;
 }
 
 export type Freshness = { last_ok_cycle: string | null; verified: boolean };

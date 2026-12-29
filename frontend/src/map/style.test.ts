@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { GLYPH } from "./icons";
-import { counts, countryOpacity, EVENT_LOOK, eventSpot, KIND, kindLabel, kindOf, kindsShown, LEGEND, LEVEL, loadHidden, ROLE_KIND, saveHidden, siteLevel, VERMILION } from "./style";
+import { counts, countryOpacity, EVENT_LOOK, eventSpot, groupNear, KIND, kindLabel, kindOf, kindsShown, LEGEND, LEVEL, loadHidden, ROLE_KIND, saveHidden, siteLevel, VERMILION } from "./style";
 
 /** WCAG contrast ratio of two #RRGGBB colors. */
 function contrast(a: string, b: string): number {
@@ -113,5 +113,20 @@ describe("map conventions", () => {
     vi.stubGlobal("window", { localStorage: { getItem: () => { throw new Error("blocked"); }, setItem: () => { throw new Error("blocked"); } } });
     expect(() => saveHidden(new Set(["flow"]))).not.toThrow();
     expect(loadHidden().size).toBe(0);
+  });
+  it("gathers what would pile up on the screen, and parts it when zoomed in", () => {
+    const rhine = Array.from({ length: 8 }, (_, i) => ({ id: `rhine${i}`, lon: 7.8, lat: 50.1 }));
+    const zones = [...rhine, { id: "rotterdam", lon: 4.1, lat: 51.9 }, { id: "taiwan", lon: 121, lat: 23.7 }];
+    const at = (scale: number) => groupNear(zones, (lon, lat) => ({ x: lon * scale, y: -lat * scale }), 48).map((g) => g.items.map((z) => z.id));
+    expect(at(3)).toEqual([[...rhine.map((z) => z.id), "rotterdam"], ["taiwan"]]); // the whole world: one sign for north-west Europe
+    expect(at(30)).toEqual([rhine.map((z) => z.id), ["rotterdam"], ["taiwan"]]); // closer: the same spot stays one sign
+    expect(groupNear([], () => ({ x: 0, y: 0 }), 48)).toEqual([]);
+  });
+  it("never leaves two signs closer than the gap, wherever the merged ones land", () => {
+    // 0 and 40 stay apart until 20 is there: merged with 0 it would sit at 10, 30 away from 40.
+    const row = [0, 40, 20, 100, 131].map((lon) => ({ lon, lat: 0 }));
+    const groups = groupNear(row, (lon) => ({ x: lon, y: 0 }), 32);
+    for (const a of groups) for (const b of groups) if (a !== b) expect(Math.hypot(a.x - b.x, a.y - b.y)).toBeGreaterThanOrEqual(32);
+    expect(groups.flatMap((g) => g.items)).toHaveLength(5); // nothing is lost
   });
 });

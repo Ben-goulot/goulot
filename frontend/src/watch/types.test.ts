@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CENSUS_NOTICE, RANK_LABEL, RESULT_LABEL, scale, signed, sourceCredit, verdictClass, watchLabel, type Verdict } from "./types";
+import { CENSUS_NOTICE, RANK_LABEL, RESULT_LABEL, scale, signed, sourceCredit, unitLabel, verdictClass, watchLabel, type Verdict } from "./types";
 
 const verdict = (v: Verdict["verdict"]) => ({ verdict: v }) as Verdict;
 
@@ -55,5 +55,20 @@ describe("watch state of a material", () => {
     expect(watchLabel({ state: "active", last_cycle: "x", hours_ago: 2 }).text).toBe("Veille active · dernière veille il y a 2 h");
     expect(watchLabel({ state: "active", last_cycle: "x", hours_ago: 0 }).text).toContain("moins d'1 h");
     expect(watchLabel({ state: "late", last_cycle: "x", hours_ago: 15 }).warn).toBe(true);
+  });
+});
+
+describe("unit of a price", () => {
+  it("says the currency and the quantity in French", () => {
+    expect(unitLabel({ unit: "USD/bbl", source: "eia" })).toBe("$ par baril");
+    expect(unitLabel({ unit: "CNY/t", source: "nbs_prices" })).toBe("yuans par tonne");
+    expect(unitLabel({ unit: "USD/KG", source: "us_census_trade" })).toBe("$ par kg");
+    expect(unitLabel({ unit: "USD/unité", source: "us_census_trade" })).toBe("$ par unité");
+  });
+  it("never lets an index or an unknown unit pass for a price in a currency", () => {
+    expect(unitLabel({ unit: "", source: "goulot" })).toBe("indice, sans devise");
+    expect(unitLabel({ unit: "", source: "bls_ppi" })).toBe("indice, sans devise");
+    expect(unitLabel({ unit: "", source: "yahoo_chart" })).toBe("devise non indiquée par la source");
+    expect(unitLabel({ unit: "GBP/oz", source: "x" })).toBe("GBP par oz"); // unknown words are kept as they are
   });
 });

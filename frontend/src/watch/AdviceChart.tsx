@@ -14,7 +14,7 @@ import {
 } from "lightweight-charts";
 import { useEffect, useMemo, useRef } from "react";
 import { BAD, FAN, GOOD, marks, type Marks, type Point } from "./adviceMarks";
-import { sourceCredit, type LedgerAdvice, type SeriesPayload } from "./types";
+import { sourceCredit, unitLabel, type LedgerAdvice, type SeriesPayload } from "./types";
 
 type Scope = { context: CanvasRenderingContext2D; mediaSize: { width: number; height: number } };
 type Target = { useMediaCoordinateSpace<T>(f: (scope: Scope) => T): T };
@@ -266,6 +266,7 @@ export function AdviceChart(props: {
   const credit = sourceCredit(props.series.source);
   return (
     <>
+      <p className="chart-unit muted">Unité : {unitLabel(props.series)}</p>
       <div className="chart" ref={box} />
       {credit && <p className="credit">{credit}</p>}
       <p className="credit">

@@ -10,6 +10,7 @@ import {
   countryOpacity,
   EVENT_LOOK,
   eventSpot,
+  groupNear,
   FLOW,
   KIND,
   kindLabel,
@@ -88,7 +89,7 @@ export type MapData = {
  * typical chain it was taken from, if any. */
 export type MineSite = { id: string; name: string; role: string; city: string; country_iso2: string; lat: number; lon: number; node_key: string | null };
 
-type Picked = { kind: "node"; key: string } | { kind: "event"; id: string } | { kind: "mine"; id: string } | { kind: "zone"; id: string };
+type Picked = { kind: "node"; key: string } | { kind: "event"; id: string } | { kind: "mine"; id: string } | { kind: "zone"; id: string } | { kind: "zones"; id: string; ids: string[] } | { kind: "sites"; id: string; ids: string[] };
 
 const pickKey = (p: Picked) => `${p.kind}:${p.kind === "node" ? p.key : p.id}`;
 const SVG = "http://www.w3.org/2000/svg";
@@ -192,23 +193,47 @@ function hatchImage(): ImageData | null {
   }
 }
 
-function zoneLabel(z: MapZone): HTMLButtonElement {
+// Smallest distance on the screen, in pixels, between two signs of the same sort.
+const SITE_GAP = 36;
+const ZONE_GAP = 64;
+
+function siteSign(count: number): HTMLButtonElement {
   const button = document.createElement("button");
   button.type = "button";
-  button.className = z.kind === "event" ? "map-zone-label" : "map-zone-label hotspot";
-  const head = document.createElement("span");
-  const icon = document.createElement("span");
-  icon.textContent = "⚠";
-  const title = document.createElement("span");
-  title.className = "map-zone-text";
-  title.textContent = ` ${z.label}`;
-  head.append(icon, title);
-  const sub = document.createElement("span");
-  sub.className = "map-zone-sub";
-  sub.textContent = `${z.status} · ${z.date}`;
-  button.append(head, sub);
+  button.className = "map-marker group";
+  button.textContent = String(count);
   return button;
 }
+
+const ZONE_KIND: Record<MapZone["kind"], string> = { event: "Zone d'alerte", hotspot: "Point chaud mondial" };
+
+/** One small sign for the zones of a spot, with their number: the texts are in the tooltip and in the detail. */
+function zoneSign(group: MapZone[]): HTMLButtonElement {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = group.some((z) => z.kind === "event") ? "map-zone-sign" : "map-zone-sign hotspot";
+  button.textContent = group.length > 1 ? `⚠ ${group.length}` : "⚠";
+  return button;
+}
+
+function zoneRows(group: MapZone[]): string[] {
+  if (group.length === 1) return [`⚠ ${group[0].label}`, ZONE_KIND[group[0].kind], `${group[0].status} · depuis le ${group[0].date}`];
+  const more = group.length - 5;
+  return [`${group.length} alertes ici : clique pour la liste`, ...group.slice(0, 5).map((z) => `⚠ ${clip(z.label, 70)}`), ...(more > 0 ? [`et ${more} de plus`] : [])];
+}
+
+/** Tooltip on hover or focus, detail on click: the same for every marker. */
+function wire(map: maplibregl.Map, tip: maplibregl.Popup, el: HTMLButtonElement, at: [number, number], label: string, rows: string[], onClick: () => void) {
+  el.setAttribute("aria-label", label);
+  const open = () => tip.setLngLat(at).setDOMContent(lines(rows)).addTo(map);
+  el.addEventListener("mouseenter", open);
+  el.addEventListener("focus", open);
+  el.addEventListener("mouseleave", () => tip.remove());
+  el.addEventListener("blur", () => tip.remove());
+  el.addEventListener("click", onClick);
+}
+
+const newTip = () => new maplibregl.Popup({ closeButton: false, closeOnClick: false, offset: 16, className: "map-tip", maxWidth: "320px" });
 
 function lines(rows: string[]): HTMLElement {
   const box = document.createElement("div");
@@ -251,6 +276,7 @@ export function ChainMap(props: {
   const [ready, setReady] = useState(false);
   const [hidden, setHidden] = useState<Set<LegendKey>>(() => loadHidden());
   const [picked, setPicked] = useState<Picked | null>(null);
+  const [zoom, setZoom] = useState(0); // by half steps: the signs of the alert zones are regrouped at each
   const { data } = props;
 
   const flows = useMemo(
@@ -282,9 +308,8 @@ export function ChainMap(props: {
     const map = new maplibregl.Map({ container: box.current, style: TILE_STYLE, center: [20, 30], zoom: 1.2, attributionControl: { compact: true } });
     mapRef.current = map;
     map.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-right");
-    // Zoomed out, zone labels shrink to « ⚠ » (full text on hover, focus and in the label read aloud).
-    const compact = () => box.current?.classList.toggle("zoomed-out", map.getZoom() < 3.5);
-    map.on("zoom", compact);
+    const zoomed = () => setZoom(Math.round(map.getZoom() * 2) / 2);
+    map.on("zoomend", zoomed);
     map.on("load", () => {
       const max = Math.max(0, ...data.countries.features.map((f) => f.properties.share));
       map.addSource("countries", {
@@ -325,7 +350,7 @@ export function ChainMap(props: {
         if (e - w < 0.5 && n - s < 0.5) map.jumpTo({ center: [(w + e) / 2, (s + n) / 2], zoom: 4 });
         else map.fitBounds([[w, s], [e, n]], { padding: 48, maxZoom: 5, animate: false });
       }
-      compact();
+      zoomed();
       setReady(true);
     });
     return () => {
@@ -354,20 +379,7 @@ export function ChainMap(props: {
     const map = mapRef.current;
     if (!map || !ready) return;
     const markers: maplibregl.Marker[] = [];
-    const tip = new maplibregl.Popup({ closeButton: false, closeOnClick: false, offset: 16, className: "map-tip", maxWidth: "320px" });
-    const wire = (el: HTMLButtonElement, lon: number, lat: number, label: string, rows: string[], pick: Picked) => {
-      el.setAttribute("aria-label", label);
-      const open = () => tip.setLngLat([lon, lat]).setDOMContent(lines(rows)).addTo(map);
-      el.addEventListener("mouseenter", open);
-      el.addEventListener("focus", open);
-      el.addEventListener("mouseleave", () => tip.remove());
-      el.addEventListener("blur", () => tip.remove());
-      el.addEventListener("click", () => {
-        setPicked(pick);
-        if (pick.kind === "event") props.onEvent?.(pick.id);
-      });
-      if (picked && pickKey(picked) === pickKey(pick)) el.classList.add("selected");
-    };
+    const tip = newTip();
     const nodes = data.nodes.filter((n) => {
       const key = legendOf(n);
       return !key || !hidden.has(key);
@@ -377,8 +389,13 @@ export function ChainMap(props: {
       : data.events.flatMap((e) => (e.lat === null || e.lon === null ? [] : [{ e, lat: e.lat, lon: e.lon, spot: eventSpot({ ...e, lat: e.lat, lon: e.lon }, [...nodes, ...(props.mine ?? [])]) }]));
     // Picked in the list, an event told by the ring of its sites is shown on them.
     const told = events.find(({ e, spot }) => spot === "ring" && picked?.kind === "event" && picked.id === e.id)?.e;
+    const chosen = picked?.kind === "event" ? data.events.find((e) => e.id === picked.id) : undefined; // for a group: its dots are not drawn
     const add = (el: HTMLButtonElement, lon: number, lat: number, label: string, rows: string[], pick: Picked, offset: [number, number] = [0, 0]) => {
-      wire(el, lon, lat, label, rows, pick);
+      wire(map, tip, el, [lon, lat], label, rows, () => {
+        setPicked(pick);
+        if (pick.kind === "event") props.onEvent?.(pick.id);
+      });
+      if (picked && pickKey(picked) === pickKey(pick)) el.classList.add("selected");
       markers.push(new maplibregl.Marker({ element: el, offset }).setLngLat([lon, lat]).addTo(map));
     };
     // Unticking « Événement » also takes the rings away: whoever dislikes the blink can stop it.
@@ -389,11 +406,39 @@ export function ChainMap(props: {
       const label = `Événement ${e.letter}, ${e.status_label}${e.level ? `, ${LEVEL[e.level]}` : ""} : ${clip(e.title, 80)}`;
       add(el, lon, lat, label, eventRows(e), { kind: "event", id: e.id }, spot === "corner" ? [-12, -12] : undefined);
     };
+    const alone = new Set<MapNode>(); // sites drawn with their own icon at this zoom
     // Drawn first, a lone event never covers the icon of a site; at its corner, it is above it.
     events.filter(({ spot }) => spot === "alone").forEach(addEvent);
-    for (const n of nodes) {
+    const exposing = (n: MapNode) => data.zones.filter((z) => n.exposed_by.includes(z.id));
+    // Sites that would cover each other share one sign. Those of Ma chaîne stay out of it: a click on it moves the view,
+    // which must never tell where they are.
+    for (const group of groupNear(nodes, (lon, lat) => map.project([lon, lat]), SITE_GAP)) {
+      const [n] = group.items;
+      if (group.items.length > 1) {
+        const levels = group.items.map(levelOf);
+        const level = levels.includes("serious") ? "serious" : levels.includes("worrying") ? "worrying" : "";
+        const { lng, lat } = map.unproject([group.x, group.y]);
+        const el = siteSign(group.items.length);
+        if (level) el.classList.add("ringed", level);
+        else if (group.items.some((x) => exposing(x).length > 0)) el.classList.add("exposed");
+        if (group.items.some((x) => chosen?.node_keys.includes(x.node_key) || (picked?.kind === "node" && picked.key === x.node_key))) el.classList.add("selected");
+        const touched = level ? [`Touché par un événement ${LEVEL[level]}`] : [];
+        const more = group.items.length - 6;
+        const rows = [`${group.items.length} sites ici : clique pour les voir`, ...touched, ...group.items.slice(0, 6).map((x) => clip(x.name, 60)), ...(more > 0 ? [`et ${more} de plus`] : [])];
+        wire(map, tip, el, [lng, lat], `${group.items.length} sites${level ? `, événement ${LEVEL[level]}` : ""} : ${group.items.map((x) => clip(x.name, 60)).join(" ; ")}`, rows, () => {
+          tip.remove();
+          const [w, e] = [Math.min(...group.items.map((x) => x.lon)), Math.max(...group.items.map((x) => x.lon))];
+          const [so, no] = [Math.min(...group.items.map((x) => x.lat)), Math.max(...group.items.map((x) => x.lat))];
+          // Zooming would not part them (one same spot, or nearly): their list instead.
+          if (e - w < 0.02 && no - so < 0.02) setPicked({ kind: "sites", id: n.node_key, ids: group.items.map((x) => x.node_key) });
+          else map.fitBounds([[w, so], [e, no]], { padding: 70, maxZoom: 13 });
+        });
+        markers.push(new maplibregl.Marker({ element: el }).setLngLat([lng, lat]).addTo(map));
+        continue;
+      }
+      alone.add(n);
       const approximate = n.coord_source === "country" || n.coord_source === "none";
-      const inZones = data.zones.filter((z) => n.exposed_by.includes(z.id));
+      const inZones = exposing(n);
       const rows = [...nodeRows(n, data.events), ...(inZones.length ? [`Dans une zone d'alerte : ${inZones.map((z) => z.label).join(" ; ")}`] : [])];
       const el = siteMarker(kindOf(n), approximate, false);
       const level = levelOf(n);
@@ -409,32 +454,37 @@ export function ChainMap(props: {
       if (level) el.classList.add("ringed", level);
       add(el, s.lon, s.lat, `${rows[0]}, site de Ma chaîne${level ? `, événement ${LEVEL[level]}` : ""}`, rows, { kind: "mine", id: s.id });
     }
-    // Zone labels: one column per spot, beside its centre, so that labels never pile up and the zone stays visible.
-    const spots = new Map<string, MapZone[]>();
-    for (const z of data.zones) {
-      if (hidden.has(z.kind === "event" ? "zone" : "hotspot")) continue;
-      const spot = `${z.lat.toFixed(1)},${z.lon.toFixed(1)}`;
-      spots.set(spot, [...(spots.get(spot) ?? []), z]);
-    }
-    for (const group of spots.values()) {
-      const column = document.createElement("div");
-      column.className = "map-zone-stack";
-      for (const z of group) {
-        const kind = z.kind === "event" ? "Zone d'alerte" : "Point chaud mondial";
-        const el = zoneLabel(z);
-        wire(el, z.lon, z.lat, `${kind} : ${z.label}, ${z.status}, ${z.date}`, [`⚠ ${z.label}`, kind, `${z.status} · depuis le ${z.date}`], { kind: "zone", id: z.id });
-        column.appendChild(el);
-      }
-      markers.push(new maplibregl.Marker({ element: column, anchor: "left", offset: [18, 0] }).setLngLat([group[0].lon, group[0].lat]).addTo(map));
-    }
-    events.filter(({ spot }) => spot === "corner").forEach(addEvent);
+    // One dot at the corner of an icon; within a group of sites, the event is told by the list and by the zone sign.
+    const near = (a: { lat: number; lon: number }, b: { lat: number; lon: number }) => Math.abs(a.lat - b.lat) < 0.01 && Math.abs(a.lon - b.lon) < 0.01;
+    events.filter((x) => x.spot === "corner" && ([...alone].some((n) => near(n, x)) || (props.mine ?? []).some((m) => near(m, x)))).forEach(addEvent);
     return () => {
       tip.remove();
       markers.forEach((m) => m.remove());
     };
     // props.onEvent is a callback from the parent; markers do not depend on its identity.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [data, hidden, ready, props.mine, picked]);
+  }, [data, hidden, ready, props.mine, picked, zoom]);
+
+  // Alert zones: one sign per spot of the screen, beside its centre, so that signs never pile up.
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !ready) return;
+    const tip = newTip();
+    const shown = data.zones.filter((z) => !hidden.has(z.kind === "event" ? "zone" : "hotspot"));
+    const markers = groupNear(shown, (lon, lat) => map.project([lon, lat]), ZONE_GAP).map(({ x, y, items: group }) => {
+      const { lng, lat } = map.unproject([x, y]);
+      const at: [number, number] = [lng, lat];
+      const el = zoneSign(group);
+      const [first] = group;
+      const label = group.length === 1 ? `${ZONE_KIND[first.kind]} : ${first.label}, ${first.status}, ${first.date}` : `${group.length} alertes : ${group.map((z) => z.label).join(" ; ")}`;
+      wire(map, tip, el, at, label, zoneRows(group), () => setPicked(group.length === 1 ? { kind: "zone", id: first.id } : { kind: "zones", id: first.id, ids: group.map((z) => z.id) }));
+      return new maplibregl.Marker({ element: el, offset: [22, -20] }).setLngLat(at).addTo(map);
+    });
+    return () => {
+      tip.remove();
+      markers.forEach((m) => m.remove());
+    };
+  }, [data.zones, hidden, ready, zoom]);
 
   // An event chosen in the list is shown; a site of Ma chaîne never moves the view (the tiles would tell where).
   useEffect(() => {
@@ -459,6 +509,8 @@ export function ChainMap(props: {
       data={data}
       mine={props.mine ?? []}
       onClose={() => setPicked(null)}
+      onZone={(id) => setPicked({ kind: "zone", id })}
+      onNode={(key) => setPicked({ kind: "node", key })}
       onEvent={(id) => {
         setPicked({ kind: "event", id });
         props.onEvent?.(id);
@@ -520,7 +572,7 @@ function LegendSwatch(props: { k: LegendKey | "me"; kinds: SiteKind[] }) {
   return <span className="map-swatch" ref={ref} aria-hidden="true" />;
 }
 
-function Detail(props: { picked: Picked; data: MapData; mine: MineSite[]; onClose: () => void; onEvent: (id: string) => void; onShowInGraph?: (key: string) => void }) {
+function Detail(props: { picked: Picked; data: MapData; mine: MineSite[]; onClose: () => void; onZone: (id: string) => void; onNode: (key: string) => void; onEvent: (id: string) => void; onShowInGraph?: (key: string) => void }) {
   const { picked, data } = props;
   let rows: string[] = [];
   let nodeKey: string | null = null;
@@ -538,6 +590,12 @@ function Detail(props: { picked: Picked; data: MapData; mine: MineSite[]; onClos
   } else if (picked.kind === "zone") {
     const z = data.zones.find((x) => x.id === picked.id);
     if (z) return <ZoneDetail zone={z} event={data.events.find((e) => e.id === z.event_id) ?? null} onClose={props.onClose} />;
+  } else if (picked.kind === "zones") {
+    const rows = data.zones.filter((z) => picked.ids.includes(z.id)).map((z) => ({ id: z.id, text: clip(z.label, 120), note: `${ZONE_KIND[z.kind].toLowerCase()} · ${z.status} · depuis le ${z.date}` }));
+    return <PickList title={`⚠ ${rows.length} alertes à cet endroit`} rows={rows} onPick={props.onZone} onClose={props.onClose} />;
+  } else if (picked.kind === "sites") {
+    const rows = data.nodes.filter((n) => picked.ids.includes(n.node_key)).map((n) => ({ id: n.node_key, text: clip(n.name, 80), note: `${kindLabel(n)} · ${countryName(n.country_iso2)}` }));
+    return <PickList title={`${rows.length} sites à cet endroit`} rows={rows} onPick={props.onNode} onClose={props.onClose} />;
   } else {
     const s = props.mine.find((x) => x.id === picked.id);
     if (s) rows = [clip(s.name, 80), "Site de Ma chaîne", s.city ? clip(s.city, 60) : "", countryName(s.country_iso2)].filter(Boolean);
@@ -560,6 +618,28 @@ function Detail(props: { picked: Picked; data: MapData; mine: MineSite[]; onClos
             Voir l'événement {e.letter}
           </button>
         ))}
+        <button onClick={props.onClose} autoFocus>
+          Fermer
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function PickList(props: { title: string; rows: { id: string; text: string; note: string }[]; onPick: (id: string) => void; onClose: () => void }) {
+  return (
+    <div className="map-detail" role="dialog" aria-label={props.title} onKeyDown={(e) => e.key === "Escape" && props.onClose()}>
+      <h3>{props.title}</h3>
+      <ul className="plain map-list">
+        {props.rows.map((r) => (
+          <li key={r.id}>
+            <button onClick={() => props.onPick(r.id)}>
+              {r.text} <span className="muted">· {r.note}</span>
+            </button>
+          </li>
+        ))}
+      </ul>
+      <div className="row">
         <button onClick={props.onClose} autoFocus>
           Fermer
         </button>

@@ -126,7 +126,8 @@ def _series_payload(s: Any, months: int) -> dict[str, Any] | None:
     points = [{"day": d.isoformat(), "value": v} for d, v in s.points if d >= start]
     first = points[0]["value"] if points else None
     last = points[-1]["value"] if points else None
-    return {"name": s.name, "rank": s.rank, "frequency": s.frequency, "source": s.source, "points": points,
+    return {"name": s.name, "rank": s.rank, "frequency": s.frequency, "source": s.source, "unit": s.unit,
+            "points": points,
             "change_pct": round(100 * (last / first - 1), 2) if first and last else None}
 
 
@@ -140,12 +141,13 @@ def _hazard_details(conn: Any, event_id: str) -> dict[str, Any]:
 def _link_state(conn: Any, instrument_id: str) -> dict[str, Any]:
     """What a price series holds, and why it is empty when it is: its first and last points, its unit, the customs
     codes it was computed on (text of the code's own closed list, never of the source)."""
-    row = conn.execute("SELECT unit, params, last_point_at, last_status FROM instruments WHERE id = ?",
+    row = conn.execute("SELECT unit, currency, params, last_point_at, last_status FROM instruments WHERE id = ?",
                        (instrument_id,)).fetchone()
     first = conn.execute("SELECT MIN(day), COUNT(*) FROM prices WHERE instrument_id = ?", (instrument_id,)).fetchone()
     params = json.loads(row["params"] or "{}") if row else {}
     return {"first_point": first[0], "points": int(first[1] or 0), "last_point": row["last_point_at"] if row else None,
-            "unit": row["unit"] if row else "", "status": row["last_status"] if row else "",
+            "unit": prices.unit_with_currency(row["unit"], row["currency"]) if row else "",
+            "status": row["last_status"] if row else "",
             "computed_on": [str(x)[:120] for x in params.get("hs10_labels", [])][:6]}
 
 

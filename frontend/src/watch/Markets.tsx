@@ -4,7 +4,7 @@ import { clip } from "../chain/types";
 import { DeleteMaterial, setWatched } from "./Lifecycle";
 import { Icon } from "../ui/Icon";
 import { WorldHotspots } from "./WorldHotspots";
-import { RANK_LABEL, signed, verdictClass, watchLabel, type MarketRow, type SeriesPayload } from "./types";
+import { RANK_LABEL, signed, unitLabel, verdictClass, watchLabel, type MarketRow, type SeriesPayload } from "./types";
 
 const POLL_MS = 60_000;
 
@@ -169,7 +169,8 @@ export function Markets(props: { onOpen: (id: string) => void; onChain: (id: str
                   <td className="mono muted" data-label="CAS">{r.cas}</td>
                   <td className="mono" data-label="Prix ou indice">
                     {last ? last.value.toLocaleString("fr-FR", { maximumFractionDigits: 2 }) : "—"}
-                    {r.series && <span className="muted"> · {RANK_LABEL[r.series.rank]}</span>}
+                    {r.series && last && <span> {unitLabel(r.series)}</span>}
+                    {r.series && <div className="small muted">{RANK_LABEL[r.series.rank]}</div>}
                   </td>
                   {change === null || change === undefined ? (
                     <td className="mono muted" data-label="Variation">—</td>

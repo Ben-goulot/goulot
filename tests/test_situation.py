@@ -80,7 +80,7 @@ def test_a_year_of_prices_reaches_the_sheet() -> None:
     from goulot.api.watch_routes import _series_payload
 
     points = [(date(2025, 1, 1) + timedelta(days=i), 100.0 + i) for i in range(600)]
-    series = SimpleNamespace(name="x", rank=1, frequency="daily", source="czce", points=points)
+    series = SimpleNamespace(name="x", rank=1, frequency="daily", source="czce", unit="CNY/t", points=points)
     payload = _series_payload(series, 12)
     assert payload is not None and len(payload["points"]) == 361
     assert payload["points"][-1]["day"] == points[-1][0].isoformat()

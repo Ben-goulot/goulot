@@ -2,7 +2,7 @@ import { createChart, createSeriesMarkers, LineSeries, type SeriesMarker, type T
 import { useEffect, useRef, useState } from "react";
 import { clip } from "../chain/types";
 import { dayMarks, type EventMark, type Point } from "./chartView";
-import { sourceCredit } from "./types";
+import { sourceCredit, unitLabel } from "./types";
 
 const RETAINED = "#F28C4C";
 const OTHER = "#7C8797";
@@ -12,7 +12,7 @@ function dayLabel(day: string): string {
 }
 
 /** Price or index line for one period, with one marker per day where Goulot saw events. Colors from design/README.md. */
-export function PriceChart(props: { points: Point[]; source?: string; events?: EventMark[]; height?: number }) {
+export function PriceChart(props: { points: Point[]; source?: string; unit?: string; events?: EventMark[]; height?: number }) {
   const box = useRef<HTMLDivElement | null>(null);
   const [hovered, setHovered] = useState<string | null>(null);
   const marks = dayMarks(props.events ?? [], props.points);
@@ -56,8 +56,17 @@ export function PriceChart(props: { points: Point[]; source?: string; events?: E
 
   const credit = sourceCredit(props.source);
   const here = marks.find((m) => m.day === hovered);
+  const last = props.points[props.points.length - 1];
   return (
     <>
+      {last && (
+        <p className="chart-unit">
+          <strong>
+            {last.value.toLocaleString("fr-FR", { maximumFractionDigits: 2 })} {unitLabel(props)}
+          </strong>{" "}
+          <span className="muted">le {dayLabel(last.day)}</span>
+        </p>
+      )}
       <div className="chart" ref={box} />
       {marks.length > 0 && (
         <p className="chart-note">

@@ -10,7 +10,7 @@ import { Pressure } from "./Markets";
 import { changePct, defaultRange, RANGES, slicePoints, usableRanges, weeksRange, type EventMark, type RangeKey } from "./chartView";
 import { PriceChart } from "./PriceChart";
 import { Situation } from "./Situation";
-import { RANK_LABEL, signed, type Sheet as SheetData, type SheetEvent } from "./types";
+import { RANK_LABEL, signed, unitLabel, type Sheet as SheetData, type SheetEvent } from "./types";
 
 const SOURCES = [
   ["fred", "FRED"],
@@ -147,7 +147,7 @@ export function Sheet(props: {
                   ))}
                 </div>
               )}
-              <PriceChart points={points} source={data.series.source} events={marks} />
+              <PriceChart points={points} source={data.series.source} unit={data.series.unit} events={marks} />
             </>
           ) : (
             <p className="muted">Ajoute ou valide une série ci-dessous ; sans série, la pression de prix reste affichée, sans pourcentage.</p>
@@ -257,7 +257,7 @@ export function Sheet(props: {
               <span className="muted">
                 {l.role === "factor" ? "facteur de marché" : RANK_LABEL[l.rank]} · {l.validated ? "validée" : "proposée, à valider"} ·{" "}
                 {l.points > 0 && l.first_point ? (
-                  `${l.points} points depuis le ${l.first_point.slice(0, 10)}${l.unit ? `, ${l.unit}` : ""}`
+                  `${l.points} points depuis le ${l.first_point.slice(0, 10)}${l.unit ? `, en ${unitLabel(l)}` : ""}`
                 ) : (
                   <span className="warn">vide : {l.status || "pas encore demandée"}</span>
                 )}
