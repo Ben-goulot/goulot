@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import foundation from "../../../goulot/atlas/migrations/0001_foundation.sql?raw";
 import { GLYPH } from "./icons";
-import { counts, countryOpacity, EVENT_LOOK, eventSpot, groupNear, KIND, kindLabel, kindOf, kindsShown, LEGEND, LEVEL, loadHidden, ROLE_KIND, saveHidden, siteLevel, VERMILION } from "./style";
+import { ATLAS_KIND, counts, countryOpacity, EVENT_LOOK, eventSpot, groupNear, KIND, kindLabel, kindOf, kindsShown, LEGEND, LEVEL, loadHidden, ROLE_KIND, saveHidden, siteLevel, VERMILION } from "./style";
 
 /** WCAG contrast ratio of two #RRGGBB colors. */
 function contrast(a: string, b: string): number {
@@ -20,6 +21,17 @@ describe("map conventions", () => {
     expect(new Set(icons).size).toBe(icons.length);
     expect(new Set(icons.map((i) => JSON.stringify(GLYPH[i]))).size).toBe(icons.length);
     expect(Object.values(KIND).every((k) => k.color !== VERMILION)).toBe(true); // vermilion is for alerts
+  });
+  it("gives every kind of site of the world map its icon", () => {
+    const list = /CREATE TABLE atlas_sites \([\s\S]*?CHECK \(kind IN \(([^)]+)\)/.exec(foundation)?.[1] ?? "";
+    const kinds = [...list.matchAll(/'(\w+)'/g)].map((m) => m[1]);
+    expect(kinds).toHaveLength(10);
+    expect(Object.keys(ATLAS_KIND).sort()).toEqual([...kinds].sort());
+    for (const kind of kinds) expect(GLYPH[KIND[ATLAS_KIND[kind]].icon], kind).toBeDefined();
+    expect([ATLAS_KIND.field, ATLAS_KIND.liquefaction].map((k) => KIND[k].icon)).toEqual(["derrick", "refinery"]);
+    expect(["export_terminal", "lng_terminal", "fsru"].map((k) => KIND[ATLAS_KIND[k]].icon)).toEqual(["tanker", "tanker", "tanker"]);
+    expect(KIND[ATLAS_KIND.platform]).toEqual({ legend: "mine", icon: "platform", color: "#000000", ink: "#FFFFFF" });
+    expect(KIND[ATLAS_KIND.fsru]).toEqual({ legend: "port", icon: "tanker", color: "#56B4E9", ink: "#1A1A1A" });
   });
   it("keeps every icon readable on its disc", () => {
     for (const [kind, look] of Object.entries(KIND)) expect(contrast(look.color, look.ink), kind).toBeGreaterThanOrEqual(3);

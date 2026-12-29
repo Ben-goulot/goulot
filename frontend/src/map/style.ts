@@ -12,7 +12,7 @@ export const FLOW = "#3D3D3D";
 export const COUNTRY = "#0072B2";
 
 export type LegendKey = "plant" | "port" | "mine" | "recycler" | "passage" | "trader" | "country" | "flow" | "event" | "zone" | "hotspot";
-export type SiteKind = "plant" | "refinery" | "port" | "airport" | "mine" | "well" | "recycler" | "passage" | "distributor" | "warehouse" | "storage" | "company" | "other";
+export type SiteKind = "plant" | "refinery" | "port" | "airport" | "mine" | "well" | "recycler" | "passage" | "distributor" | "warehouse" | "storage" | "company" | "platform" | "terminal" | "other";
 
 const WHITE = "#FFFFFF";
 
@@ -30,7 +30,23 @@ export const KIND: Record<SiteKind, { legend: LegendKey | null; icon: IconName; 
   warehouse: { legend: "trader", icon: "warehouse", color: GREY, ink: WHITE },
   storage: { legend: "trader", icon: "tank", color: GREY, ink: WHITE },
   company: { legend: "trader", icon: "office", color: GREY, ink: WHITE },
+  platform: { legend: "mine", icon: "platform", color: "#000000", ink: WHITE },
+  terminal: { legend: "port", icon: "tanker", color: "#56B4E9", ink: OUTLINE },
   other: { legend: null, icon: "dot", color: GREY, ink: WHITE },
+};
+
+/** The kinds of site of the world map (`atlas_sites.kind`). */
+export const ATLAS_KIND: Record<string, SiteKind> = {
+  plant: "plant",
+  refinery: "refinery",
+  liquefaction: "refinery",
+  mine: "mine",
+  field: "well",
+  platform: "platform",
+  storage: "storage",
+  export_terminal: "terminal",
+  lng_terminal: "terminal",
+  fsru: "terminal",
 };
 
 /** Sites of Ma chaîne take the icon of their role. */

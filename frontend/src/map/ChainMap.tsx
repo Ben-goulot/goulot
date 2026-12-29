@@ -1,9 +1,8 @@
 import * as maplibregl from "maplibre-gl";
-import "maplibre-gl/dist/maplibre-gl.css";
-import workerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?url";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { clip, CONFIDENCE, COORD_SOURCE, safeHref, type CoordSource } from "../chain/types";
-import { GLYPH } from "./icons";
+import { TILE_STYLE } from "./base";
+import { siteDisc, svgNode } from "./marker";
 import {
   COUNTRY,
   counts,
@@ -12,7 +11,6 @@ import {
   eventSpot,
   groupNear,
   FLOW,
-  KIND,
   kindLabel,
   kindOf,
   kindsShown,
@@ -31,11 +29,7 @@ import {
   type SiteKind,
 } from "./style";
 
-// The worker is served by Goulot itself (worker-src 'self'); tiles and style come from OpenFreeMap, the only
-// external host of the CSP (img-src, connect-src). No eval, no inline script, no HTML built from data: every text
-// from the chain or an event is set with textContent.
-maplibregl.setWorkerUrl(workerUrl);
-export const TILE_STYLE = "https://tiles.openfreemap.org/styles/positron";
+// No eval, no inline script, no HTML built from data: every text from the chain or an event is set with textContent.
 
 export type MapNode = {
   node_key: string;
@@ -92,7 +86,6 @@ export type MineSite = { id: string; name: string; role: string; city: string; c
 type Picked = { kind: "node"; key: string } | { kind: "event"; id: string } | { kind: "mine"; id: string } | { kind: "zone"; id: string } | { kind: "zones"; id: string; ids: string[] } | { kind: "sites"; id: string; ids: string[] };
 
 const pickKey = (p: Picked) => `${p.kind}:${p.kind === "node" ? p.key : p.id}`;
-const SVG = "http://www.w3.org/2000/svg";
 const countryName = (() => {
   try {
     const names = new Intl.DisplayNames(["fr"], { type: "region" });
@@ -102,27 +95,12 @@ const countryName = (() => {
   }
 })();
 
-function svgNode(tag: string, attributes: Record<string, string>): SVGElement {
-  const el = document.createElementNS(SVG, tag);
-  for (const [name, value] of Object.entries(attributes)) el.setAttribute(name, value);
-  return el;
-}
-
 /** Legend square of an area: a producing country, an alert zone. */
 function svgSquare(fill: string, stroke: string, width: number, dashed: boolean): SVGElement {
   const svg = svgNode("svg", { viewBox: "0 0 24 24", "aria-hidden": "true" });
   const el = svgNode("rect", { x: "4", y: "4", width: "16", height: "16", fill, stroke, "stroke-width": String(width) });
   if (dashed) el.setAttribute("stroke-dasharray", "3 2");
   svg.appendChild(el);
-  return svg;
-}
-
-/** The disc under a site's icon. */
-function disc(fill: string, stroke: string, width: number, dashed: boolean): SVGElement {
-  const svg = svgNode("svg", { viewBox: "-2 -2 28 28", width: "28", height: "28", "aria-hidden": "true" });
-  const circle = svgNode("circle", { cx: "12", cy: "12", r: String(13.9 - width / 2), fill, stroke, "stroke-width": String(width) });
-  if (dashed) circle.setAttribute("stroke-dasharray", "3.4 2.2");
-  svg.appendChild(circle);
   return svg;
 }
 
@@ -135,18 +113,6 @@ function eventDot(status: string): SVGElement {
     : svgNode("circle", { cx: "7", cy: "7", r: "5.6", fill: "#FFFFFF", stroke: look.color, "stroke-width": "2.4" });
   if (look.dashed) circle.setAttribute("stroke-dasharray", "3.2 1.9");
   svg.appendChild(circle);
-  return svg;
-}
-
-/** The icon of a kind of site: on a white, dashed disc when the place is approximate, thick black outline for Ma chaîne. */
-function siteDisc(kind: SiteKind, approximate: boolean, mine: boolean): SVGElement {
-  const look = KIND[kind];
-  const ink = approximate ? OUTLINE : look.ink;
-  const svg = approximate ? disc("#FFFFFF", look.color, 2.2, true) : disc(look.color, mine ? "#000000" : OUTLINE, mine ? 3 : 1.5, false);
-  for (const d of GLYPH[look.icon].fill) svg.appendChild(svgNode("path", { d, fill: ink, "fill-rule": "evenodd" }));
-  for (const d of GLYPH[look.icon].line) {
-    svg.appendChild(svgNode("path", { d, fill: "none", stroke: ink, "stroke-width": "1.9", "stroke-linecap": "round", "stroke-linejoin": "round" }));
-  }
   return svg;
 }
 

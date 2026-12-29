@@ -110,6 +110,6 @@ def test_xss_fixtures_rendered_as_text(ctx: AppContext) -> None:
     events = r.json()["events"]
     assert any("<img" in e["title"] for e in events)  # kept verbatim as text, for React to escape
     # The frontend never injects HTML: no dangerouslySetInnerHTML, no innerHTML, no eval.
-    for path in Path(REPO_ROOT / "frontend" / "src").rglob("*.tsx"):
+    for path in Path(REPO_ROOT / "frontend" / "src").rglob("*.ts*"):  # .ts builds DOM too (map markers)
         source = path.read_text(encoding="utf-8")
         assert "dangerouslySetInnerHTML" not in source and ".innerHTML" not in source and "eval(" not in source, path

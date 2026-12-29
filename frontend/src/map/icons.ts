@@ -14,6 +14,8 @@ export type IconName =
   | "warehouse"
   | "tank"
   | "office"
+  | "platform"
+  | "tanker"
   | "dot";
 
 export const GLYPH: Record<IconName, { fill: string[]; line: string[] }> = {
@@ -61,6 +63,17 @@ export const GLYPH: Record<IconName, { fill: string[]; line: string[] }> = {
   },
   office: {
     fill: ["M7 5.2h10v13.4h-3.5v-3h-3v3H7zM9 7.2v1.7h1.8V7.2zm4.2 0v1.7H15V7.2zM9 10.2v1.7h1.8v-1.7zm4.2 0v1.7H15v-1.7zM9 13.1v1.5h1.8v-1.5zm4.2 0v1.5H15v-1.5z"],
+    line: [],
+  },
+  platform: {
+    fill: ["M10.8 4.2h2.4v1.7h-2.4z", "M6.4 12.6h11.2v1.9H6.4z"],
+    line: [
+      "M11.5 5.8L9.1 12.6", "M12.5 5.8L14.9 12.6", "M10.5 8.8l3.3 3.2", "M13.5 8.8l-3.3 3.2", "M8.4 14.6v1.6", "M15.6 14.6v1.6",
+      "M5 18.2c1.17-1 2.33-1 3.5 0s2.33 1 3.5 0 2.33-1 3.5 0 2.33 1 3.5 0",
+    ],
+  },
+  tanker: {
+    fill: ["M4.2 14.2h15.6l-2 4.4H6.6z", "M8.2 13.4a2.5 2.5 0 0 1 5 0z", "M13.8 13.4a2.5 2.5 0 0 1 5 0z", "M4.9 8h2.5v5.4H4.9z"],
     line: [],
   },
   dot: { fill: ["M12 8.4a3.6 3.6 0 1 1 0 7.2 3.6 3.6 0 0 1 0-7.2z"], line: [] },
