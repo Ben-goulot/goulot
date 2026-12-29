@@ -686,3 +686,30 @@ def test_overlapping_pages_count_no_plant_as_gone(tmp_path: Path) -> None:
     users = [form(TWO, doc=f"user-{i}", produce="0") for i in range(299)]
     report = run(db, Epa({(METHANOL, YEAR): [form(), *users, users[0]]}), now=LATER)
     assert report.gone == 0 and len(report.errors) == 1
+
+
+# --- beside another source ------------------------------------------------------------------------------------
+def test_tri_row_added_beside_another_source(tmp_path: Path) -> None:
+    db = base(tmp_path)
+    with db.transaction() as conn:
+        site_id = add_test_site(conn, name="Known", country="US")
+        conn.execute("UPDATE atlas_sites SET registry_ids_json = ? WHERE id = ?", (json.dumps({"tri": ONE}), site_id))
+        add_test_capacity(conn, site_id, 5, "kt/y", year=2023, basis="production")
+    assert run(db, one_plant()) == ImportReport(completed=1, capacities=1)
+    [theirs, mine] = capacities(db)
+    assert (theirs["basis"], theirs["value"]) == ("production", 5)
+    assert (mine["site_id"], mine["basis"], mine["value"], mine["year"]) == (site_id, "capacity", None, YEAR)
+    before = content(db)
+    assert run(db, one_plant()) == ImportReport(unchanged=1)
+    assert content(db) == before
+
+
+def test_tri_year_of_a_strange_address_is_ignored(tmp_path: Path) -> None:
+    db = base(tmp_path)
+    start = f"https://data.epa.gov/dmapservice/tri.tri_reporting_form/tri_chem_id/equals/{METHANOL}/"
+    with db.transaction() as conn:
+        for year in ("abcd", "20255", "9999", "", str(NOW.year + 1)):
+            store.add_source(conn, f"{start}and/reporting_year/equals/{year}/join", "Test", "2026-12-23")
+    epa = one_plant()
+    assert run(db, epa) == ImportReport(created=1, capacities=1)
+    assert [re.findall(r"reporting_year/equals/(\d+)", p)[0] for p in epa.paths("tri_chem_id")] == [str(YEAR)]

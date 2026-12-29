@@ -300,12 +300,15 @@ def _substance(chemical: str) -> str:
     return FORMS_OF_YEAR.partition("{chemical}")[0] + quote(chemical, safe="") + "/"
 
 
-def _year_read(db: Database, chemical: str) -> int | None:
-    """The newest reporting year of the substance the base already holds, from the addresses of its sources."""
+def _year_read(db: Database, chemical: str, now: datetime) -> int | None:
+    """The newest reporting year of the substance the base already holds, from the addresses of its sources. An
+    address without a year of four digits, or with one yet to come, says nothing."""
     address = _substance(chemical) + "and/reporting_year/equals/"
     with db.connect() as conn:
         urls = conn.execute("SELECT url FROM atlas_sources WHERE instr(url, ?) = 1", (address,)).fetchall()
-    return max((int(url[len(address):].partition("/")[0]) for (url,) in urls), default=None)
+    written = (url[len(address):].partition("/")[0] for (url,) in urls)
+    return max((int(year) for year in written if re.fullmatch("[0-9]{4}", year) and int(year) <= now.year),
+               default=None)
 
 
 def _latest_answer(http: httpx2.Client, chemical: str, now: datetime, read: int | None,
@@ -393,15 +396,18 @@ def _fill(conn: Connection, site_id: int, facility: RegistryFacility, now: datet
     return bool(changes)
 
 
-def _add_newer_source(conn: Connection, site_id: int, product: _Product, answer: TriAnswer, url: str,
-                      now: datetime) -> bool:
-    """A later reporting year confirms the site: its source joins it, once."""
+def _registry_year(conn: Connection, site_id: int, product: _Product) -> int | None:
+    """The newest reporting year of the registry's own rows for the product on the site."""
     newest = conn.execute(
         "SELECT MAX(c.year) FROM atlas_capacities c JOIN atlas_sources s ON s.id = c.source_id "
         "WHERE c.site_id = ? AND c.product_key = ? AND instr(s.url, ?) = 1",
         (site_id, product.key, _substance(product.chemical))).fetchone()[0]
-    if newest is None or answer.year <= newest:
-        return False
+    return None if newest is None else int(newest)
+
+
+def _add_newer_source(conn: Connection, site_id: int, product: _Product, answer: TriAnswer, url: str,
+                      now: datetime) -> bool:
+    """A later reporting year confirms the site: its source joins it, once."""
     address = FORMS_OF_YEAR.format(chemical=quote(product.chemical, safe=""), year=answer.year)
     if conn.execute("SELECT 1 FROM atlas_site_sources l JOIN atlas_sources s ON s.id = l.source_id "
                     "WHERE l.site_id = ? AND instr(s.url, ?) = 1", (site_id, address)).fetchone():
@@ -431,9 +437,9 @@ def _add_producer(conn: Connection, product: _Product, answer: TriAnswer, produc
         tally.seen.add(site_id)
         if _fill(conn, site_id, facility, now):
             tally.completed.add(site_id)
-        if conn.execute("SELECT 1 FROM atlas_capacities WHERE site_id = ? AND product_key = ? AND basis <> 'planned'",
-                        (site_id, product.key)).fetchone():
-            if _add_newer_source(conn, site_id, product, answer, producer.url, now):
+        newest = _registry_year(conn, site_id, product)
+        if newest is not None:  # without one, whatever others say of the product, the registry's row is still to add
+            if answer.year > newest and _add_newer_source(conn, site_id, product, answer, producer.url, now):
                 tally.completed.add(site_id)
             return
         batch_id = batch()
@@ -468,7 +474,7 @@ def import_us(db: Database, http: httpx2.Client, now: datetime,
         progress("Aucun produit de la liste n'est suivi par le registre américain.")
     for product in products:
         try:
-            answer = _latest_answer(http, product.chemical, now, _year_read(db, product.chemical), streak)
+            answer = _latest_answer(http, product.chemical, now, _year_read(db, product.chemical, now), streak)
             for producer in answer.producers:
                 if producer.registry_id in facilities:
                     continue
