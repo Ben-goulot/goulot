@@ -9,6 +9,7 @@ import io
 import re
 import struct
 import zipfile
+import zlib
 from collections.abc import Mapping
 
 import pytest
@@ -136,6 +137,38 @@ def test_path_traversal_refused() -> None:
         assert "nom de fichier" in refusal(with_part(name))
 
 
+def two_names(header: str, extra: str) -> bytes:
+    """A workbook whose last member carries a second name, in the unicode path extra field (0x7075)."""
+    info = zipfile.ZipInfo(header)
+    field = struct.pack("<BL", 1, zlib.crc32(header.encode())) + extra.encode()
+    info.extra = struct.pack("<HH", 0x7075, len(field)) + field
+    out = io.BytesIO(zipped(SIMPLE))
+    with zipfile.ZipFile(out, "a") as archive:
+        archive.writestr(info, "x")
+    return out.getvalue()
+
+
+def test_member_with_two_names_refused() -> None:
+    """`zipfile` opens a member by the second name: it must be the one that was checked."""
+    for extra in ("xl/vbaProject.bin", "xl/externalLinks/e.xml", "../evil.xml", "xl/a.zip", "docProps/b.txt"):
+        assert "nom de fichier" in refusal(two_names("docProps/a.txt", extra))
+    assert read(two_names("docProps/a.txt", "docProps/a.txt")) == {"Plants": [["Alpha"]]}
+
+
+def test_nul_in_a_name_refused() -> None:
+    data = with_part("docProps/a_b.txt").replace(b"a_b.txt", b"a\0b.txt")
+    assert "nom de fichier" in refusal(data)
+
+
+def test_too_many_members_counted_before_the_list_is_built(monkeypatch: pytest.MonkeyPatch) -> None:
+    data = zipped(SIMPLE)
+    built: list[object] = []
+    monkeypatch.setattr(xlsx, "MAX_MEMBERS", len(SIMPLE) - 1)
+    monkeypatch.setattr(zipfile, "ZipFile", built.append)
+    assert "trop de fichiers" in refusal(data)
+    assert built == []
+
+
 def test_compression_other_than_deflate_refused() -> None:
     """bzip2 and LZMA cannot be unpacked a bounded piece at a time."""
     assert "compression" in refusal(zipped(SIMPLE, zipfile.ZIP_BZIP2))
@@ -148,6 +181,18 @@ def test_macro_or_external_link_workbook_refused() -> None:
         assert "macros" in refusal(with_part(name))
     for name in ("xl/externalLinks/externalLink1.xml", "xl/embeddings/oleObject1.bin"):
         assert "lien externe ou objet" in refusal(with_part(name))
+
+
+def test_excel_4_macro_sheet_refused() -> None:
+    """A macro, like `vbaProject.bin`: refused whether or not the list of sheets names it."""
+    for kind in ("xlMacrosheet", "xlIntlMacrosheet"):
+        macro = relation(2, "macrosheets/sheet1.xml", kind=kind)
+        unlisted = parts(("S", ""), relations=relation(1, "worksheets/sheet1.xml") + macro)
+        assert "macros" in refusal(zipped(unlisted))
+        listed = dict(unlisted)
+        listed["xl/workbook.xml"] = listed["xl/workbook.xml"].replace(
+            "</sheets>", '<sheet name="M" sheetId="2" r:id="rId2"/></sheets>')
+        assert "macros" in refusal(zipped(listed))
 
 
 def test_external_relation_refused() -> None:
@@ -217,6 +262,11 @@ def test_xml_with_endless_new_names_refused() -> None:
         assert "illisible" in refusal(with_part("xl/worksheets/sheet1.xml", sheet_xml(rows)))
 
 
+def test_namespace_prefixes_are_counted_with_the_names() -> None:
+    rows = "".join(f'<c xmlns:p{i}="u"/>' for i in range(1_100))
+    assert "illisible" in refusal(with_part("xl/worksheets/sheet1.xml", sheet_xml(rows)))
+
+
 def test_enormous_tag_refused(monkeypatch: pytest.MonkeyPatch) -> None:
     """A tag is only handed over once complete, all its attributes in memory: its length is bounded. A long text,
     handed over piece by piece, is not concerned."""
@@ -243,6 +293,30 @@ def test_sheet_outside_the_worksheets_folder_refused() -> None:
         assert "feuille" in refusal(zipped(parts(("S", ""), relations=relation(1, target))))
     assert "feuille" in refusal(zipped(parts(("S", ""), relations="")))
     assert "illisible" in refusal(zipped(parts(("S", ""), relations=relation(1, "worksheets/absent.xml"))))
+
+
+def test_dialog_sheet_is_left_unread() -> None:
+    members = parts(("S", ""), relations=relation(1, "dialogsheets/sheet1.xml", kind="dialogsheet"))
+    assert read(zipped(members)) == {}
+
+
+def test_too_many_sheets_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(xlsx, "MAX_MEMBERS", 8)
+    members = parts(("S", ""), relations=relation(1, "chartsheets/sheet1.xml", kind="chartsheet"))
+    one = '<sheet name="S" sheetId="1" r:id="rId1"/>'
+    members["xl/workbook.xml"] = members["xl/workbook.xml"].replace(one, one * 8)
+    assert read(zipped(members)) == {}
+    members["xl/workbook.xml"] = members["xl/workbook.xml"].replace("</sheets>", one + "</sheets>")
+    assert "feuille" in refusal(zipped(members))
+
+
+def test_relation_that_is_not_a_worksheet_refused() -> None:
+    members = parts(("S", ""), relations=relation(1, "worksheets/sheet1.xml", kind="styles"))
+    assert "feuille" in refusal(zipped(members))
+
+
+def test_sheet_without_a_name_refused() -> None:
+    assert "feuille" in refusal(zipped(parts(("", ""))))
 
 
 def test_same_sheet_twice_refused() -> None:
@@ -319,6 +393,15 @@ def test_far_cell_creates_nothing() -> None:
     # Formatting alone, far away, is an ordinary spreadsheet: nothing is created for it.
     styled = row(inline("a") + '<c r="XFD1" s="2"/>') + '<row r="1048576"><c r="A1048576" s="2"/></row>'
     assert one_sheet(styled) == [["a"]]
+
+
+def test_too_many_rows_with_the_same_number_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The number a row announces is not enough: the rows themselves are counted."""
+    monkeypatch.setattr(xlsx, "MAX_ROWS", 3)
+    unnumbered = f"<row>{inline('b')}</row>"
+    assert len(one_sheet(row(inline("a")) * 2 + unnumbered)) == 3
+    for rows in (row(inline("a")) * 4, (row(inline("a")) + unnumbered) * 2):
+        assert "trop de lignes" in refusal(zipped(parts(("S", rows))))
 
 
 # --- messages --------------------------------------------------------------------------------------------------

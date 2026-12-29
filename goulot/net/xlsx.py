@@ -35,7 +35,7 @@ SHEETS = "xl/worksheets/"
 
 NESTED = (".zip", ".xlsx", ".xlsm", ".xlsb", ".docx", ".pptx", ".jar", ".gz", ".tgz", ".tar", ".bz2", ".xz", ".7z",
           ".rar", ".zst")
-OTHER_SHEETS = ("/chartsheet", "/dialogsheet", "/xlMacrosheet")  # no cells to read: never opened
+OTHER_SHEETS = ("/chartsheet", "/dialogsheet")  # no cells to read: never opened
 
 
 class XlsxError(ValueError):
@@ -44,6 +44,14 @@ class XlsxError(ValueError):
 
 def _unreadable() -> XlsxError:
     return XlsxError("Classeur Excel illisible ou abîmé : il est refusé.")
+
+
+def _macros() -> XlsxError:
+    return XlsxError("Classeur Excel refusé : il contient des macros.")
+
+
+def _bad_name() -> XlsxError:
+    return XlsxError("Classeur Excel refusé : nom de fichier dangereux à l'intérieur.")
 
 
 def _bad_sheet() -> XlsxError:
@@ -83,17 +91,21 @@ def _open(data: bytes) -> zipfile.ZipFile:
 
 
 def _check_member(member: zipfile.ZipInfo) -> None:
-    name = member.orig_filename
+    # The name `zipfile` opens the member by. It differs from the one in the header when an extra field carries
+    # another (or after a NUL): no honest workbook has two names for one file.
+    name = member.filename
+    if name != member.orig_filename:
+        raise _bad_name()
     if member.flag_bits & 0x41:
         raise XlsxError("Classeur Excel refusé : il est chiffré.")
     # The other methods cannot be unpacked a bounded piece at a time.
     if member.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
         raise XlsxError("Classeur Excel refusé : méthode de compression inhabituelle.")
-    if name.startswith("/") or ".." in name or "\\" in name or "\0" in name or re.match("[A-Za-z]:", name):
-        raise XlsxError("Classeur Excel refusé : nom de fichier dangereux à l'intérieur.")
+    if name.startswith("/") or ".." in name or "\\" in name or re.match("[A-Za-z]:", name):
+        raise _bad_name()
     *folders, last = name.casefold().split("/")
     if last == "vbaproject.bin":
-        raise XlsxError("Classeur Excel refusé : il contient des macros.")
+        raise _macros()
     if {"externallinks", "embeddings"} & set(folders):
         raise XlsxError("Classeur Excel refusé : il contient un lien externe ou objet incorporé.")
     if last.endswith(NESTED):
@@ -136,6 +148,12 @@ class _Target:
         name = _local(tag)
         self.path.append(name)
         self.opened(name, attributes)
+
+    def start_ns(self, prefix: str, uri: str) -> None:
+        """A declared prefix never shows as an attribute, but the parser keeps it like any name."""
+        self.names.add(f"xmlns:{prefix}")
+        if len(self.names) > MAX_NAMES:
+            raise _unreadable()
 
     def end(self, tag: str) -> None:
         self.heard = True
@@ -183,6 +201,8 @@ class _Relations(_Target):
             return
         if attributes.get("TargetMode", "").casefold() == "external":
             raise XlsxError("Classeur Excel refusé : il contient un lien externe.")
+        if attributes.get("Type", "").casefold().endswith("macrosheet"):  # Excel 4 macros
+            raise _macros()
         self.found[attributes.get("Id", "")] = (attributes.get("Type", ""), attributes.get("Target", ""))
 
     def closed(self, name: str) -> None:
