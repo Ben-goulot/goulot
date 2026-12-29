@@ -27,6 +27,7 @@ from goulot.atlas.products import AtlasProduct
 from goulot.atlas.text import one_line
 from goulot.atlas.zones import is_country
 from goulot.chain.places import REGION_OF, REGION_OF_ZONE, ROUTES
+from goulot.compliance.concentration import EU_MEMBERS
 from goulot.db.connection import utcnow
 from goulot.net.client import fetch
 from goulot.prices import sources
@@ -37,12 +38,14 @@ from goulot.security.secrets import get_secret
 COMEXT = "https://ec.europa.eu/eurostat/api/comext/dissemination/statistics/1.0/data/DS-045409"
 CENSUS = "https://api.census.gov/data/timeseries/intltrade/{direction}/hs"
 # The member states: the only countries whose declarations are asked of Eurostat.
-MEMBERS = "AT BE BG CY CZ DE DK EE ES FI FR GR HR HU IE IT LT LU LV MT NL PL PT RO SE SI SK".split()  # noqa: SIM905
+MEMBERS = sorted(EU_MEMBERS)
 EUROSTAT_CODES = {"EL": "GR", "XS": "RS"}  # where Eurostat's codes are not those of the borders
 COMEXT_FLOWS = {"import": "1", "export": "2"}
-# (value, quantity, code, description) columns of each direction.
-CENSUS_COLUMNS = {"import": ("GEN_VAL_YR", "GEN_QY1_YR", "I_COMMODITY", "I_COMMODITY_LDESC"),
-                  "export": ("ALL_VAL_YR", "QTY_1_YR", "E_COMMODITY", "E_COMMODITY_LDESC")}
+COMEXT_VALUE, COMEXT_QUANTITY = "VALUE_IN_EUROS", "QUANTITY_IN_100KG"
+# The columns asked in each direction: value, quantity, its unit, country code and name, commodity code, description.
+CENSUS_COLUMNS = {
+    "import": ("GEN_VAL_YR", "GEN_QY1_YR", "UNIT_QY1", "CTY_CODE", "CTY_NAME", "I_COMMODITY", "I_COMMODITY_LDESC"),
+    "export": ("ALL_VAL_YR", "QTY_1_YR", "UNIT_QY1", "CTY_CODE", "CTY_NAME", "E_COMMODITY", "E_COMMODITY_LDESC")}
 TONNES_PER_UNIT = {"KG": 0.001, "T": 1.0}  # any other unit of the Census Bureau is no weight
 # The official list of the Census Bureau's four-digit country codes: its names are spelled too many ways to be read.
 CENSUS_COUNTRIES_FILE = Path(__file__).resolve().parents[1] / "data" / "census_countries.json"
@@ -105,6 +108,12 @@ def _flow(reporter: str, partner: str, flow: str, quantity: float | None, value:
     return _Flow(reporter, partner, flow, quantity, value, currency) if quantity or value else None
 
 
+def _sum(parts: list[float | None]) -> float | None:
+    """A sum with a part missing is no sum: it stays null."""
+    known = [part for part in parts if part is not None]
+    return sum(known) if len(known) == len(parts) else None
+
+
 # --- Eurostat ---------------------------------------------------------------------------------------------------
 def _comext_flows(data: Any, code: str, year: int, flow: str) -> list[_Flow]:
     """JSON-stat 2.0: `value` holds flat positions, row by row over the dimensions of `id`; the missing are absent."""
@@ -119,20 +128,27 @@ def _comext_flows(data: Any, code: str, year: int, flow: str) -> list[_Flow]:
             or any(size != 1 for name, size in zip(ids, sizes, strict=True)
                    if name not in ("reporter", "partner", "indicators"))):
         raise PriceSourceError("ambiguous JSON-stat dimensions")
-    found: dict[tuple[str, str], dict[str, float | None]] = {}
+    # (reporter, partner) -> the service's own pair of codes -> indicator: two codes may be one country.
+    found: dict[tuple[str, str], dict[tuple[str, str], dict[str, float | None]]] = {}
     for position, raw in cells:
         rest, at = int(position), {}
         for name, size in zip(reversed(ids), reversed(sizes), strict=True):
             rest, index = divmod(rest, size)
             at[name] = codes[name][index]
         reporter, partner = (EUROSTAT_CODES.get(at[name], at[name]) for name in ("reporter", "partner"))
-        if reporter in MEMBERS and partner != reporter and is_country(partner):
-            found.setdefault((reporter, partner), {})[at["indicators"]] = _amount(raw)
+        indicator = at["indicators"]
+        if (reporter in MEMBERS and partner != reporter and is_country(partner)
+                and indicator in (COMEXT_VALUE, COMEXT_QUANTITY)):
+            parts = found.setdefault((reporter, partner), {})
+            parts.setdefault((at["reporter"], at["partner"]), {})[indicator] = _amount(raw)
     flows = []
-    for (reporter, partner), amounts in found.items():
-        hundreds = amounts.get("QUANTITY_IN_100KG")
-        flows.append(_flow(reporter, partner, flow, None if hundreds is None else hundreds / 10,
-                           amounts.get("VALUE_IN_EUROS"), "EUR"))
+    for (reporter, partner), parts in found.items():
+        values = [amounts.get(COMEXT_VALUE) for amounts in parts.values()]
+        # A quantity of 0 for goods worth money is a missing one, in each part.
+        hundreds = [None if amounts.get(COMEXT_QUANTITY) == 0 and amounts.get(COMEXT_VALUE)
+                    else amounts.get(COMEXT_QUANTITY) for amounts in parts.values()]
+        total = _sum(hundreds)
+        flows.append(_flow(reporter, partner, flow, None if total is None else total / 10, _sum(values), "EUR"))
     return [f for f in flows if f]
 
 
@@ -155,8 +171,7 @@ def _census_countries() -> dict[str, str]:
 def _census_flows(rows: Any, code: str, flow: str, named: Callable[[str], bool]) -> tuple[list[_Flow], set[str]]:
     """The ten-digit lines of a country added up; only the codes whose description names the product, if any does.
     A sum with a part missing is no sum: it stays null."""
-    value_column, quantity_column, code_column, desc_column = CENSUS_COLUMNS[flow]
-    wanted = (value_column, quantity_column, "UNIT_QY1", "CTY_CODE", "CTY_NAME", code_column, desc_column)
+    wanted = CENSUS_COLUMNS[flow]
     if not isinstance(rows, list) or not rows or not all(isinstance(row, list) for row in rows):
         raise PriceSourceError("unexpected columns")
     head = rows[0]
@@ -166,8 +181,8 @@ def _census_flows(rows: Any, code: str, flow: str, named: Callable[[str], bool])
     lines = []
     chosen: set[str] = set()  # read on every line: a named code without trade still rules the others out
     for row in rows[1:]:
-        if len(row) < len(head):
-            continue
+        if len(row) < len(head):  # cut short: a country would keep a partial sum
+            raise PriceSourceError("unexpected columns")
         value, quantity, unit, number, name, ten, desc = (row[place] for place in places)
         value, quantity = _amount(value), _amount(quantity)
         if str(ten).startswith(code) and named(str(desc)):
@@ -191,18 +206,16 @@ def _census_flows(rows: Any, code: str, flow: str, named: Callable[[str], bool])
         totals.setdefault(iso2, []).append((value, weight))
     flows = []
     for iso2, parts in totals.items():
-        values = [value for value, _ in parts if value is not None]
-        weights = [weight for _, weight in parts if weight is not None]
-        flows.append(_flow("US", iso2, flow, sum(weights) if len(weights) == len(parts) else None,
-                           sum(values) if len(values) == len(parts) else None, "USD"))
+        flows.append(_flow("US", iso2, flow, _sum([weight for _, weight in parts]),
+                           _sum([value for value, _ in parts]), "USD"))
     return [f for f in flows if f], unknown
 
 
 def _census(http: httpx2.Client, key: str, code: str, year: int, flow: str,
             named: Callable[[str], bool]) -> _Answer:
     """December's year-to-date columns: the whole year."""
-    value_column, quantity_column, code_column, desc_column = CENSUS_COLUMNS[flow]
-    columns = (value_column, quantity_column, "UNIT_QY1", "CTY_CODE", "CTY_NAME", code_column, desc_column)
+    columns = CENSUS_COLUMNS[flow]
+    code_column = columns[5]
     url = CENSUS.format(direction=f"{flow}s")
     query = {"get": ",".join(columns), "COMM_LVL": "HS10", code_column: f"{code}*", "time": f"{year}-12"}
     sources.pause()
@@ -247,8 +260,8 @@ def _write(conn: Connection, product_key: str, code: str, year: int, url: str, s
 def import_flows(conn: Connection, http: httpx2.Client, product: AtlasProduct, year: int, *,
                  missing: list[str] | None = None) -> int:
     """The flows of `year` under the product's customs codes; returns how many the sources give. What could not be
-    read is added to `missing`, in French, never with the source's own text nor the key. Everything is asked first,
-    then written at once."""
+    read is added to `missing`, in French, never with the key; of a source's own text, only the names of the
+    countries nobody knows are given. Everything is asked first, then written at once."""
     for code in product.hs:
         if not re.fullmatch(r"[0-9]{6}", code):
             raise ValueError(f"Code douanier « {one_line(code, 20)} » : seuls les codes à 6 chiffres sont demandés.")

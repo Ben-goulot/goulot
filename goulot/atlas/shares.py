@@ -6,8 +6,10 @@ from __future__ import annotations
 
 import json
 import math
+from collections.abc import Iterator
 from dataclasses import dataclass, replace
 from sqlite3 import Connection, Row
+from typing import Any
 
 from goulot.atlas.plants import plant_heads
 from goulot.atlas.units import converted, site_amount
@@ -94,7 +96,7 @@ def _totals(conn: Connection, inventory: _Inventory, basis: str) -> list[tuple[i
                         (inventory.product_key, basis))
     return [(row["year"], amount) for row in rows
             if (amount := converted(row["value"], row, inventory.unit, inventory.factors)) is not None
-            and math.isfinite(amount)]
+            and math.isfinite(amount) and amount > 0]  # a total of nothing is no total
 
 
 def _world(totals: list[tuple[int, float]], year: int | None) -> tuple[float, int] | None:
@@ -132,13 +134,25 @@ def _runs(site: Row, year: int | None) -> bool:
             and (site["end_year"] is None or site["end_year"] >= year))
 
 
+def _duplicate_notes(conn: Connection) -> Iterator[tuple[int, dict[str, Any]]]:
+    """The probable duplicates the checks noted, on the sites not merged into another one."""
+    for row in conn.execute("SELECT id, issues_json FROM atlas_sites WHERE merged_into IS NULL "
+                            "AND issues_json LIKE '%probable_duplicate%'"):
+        for note in json.loads(row["issues_json"]):
+            if note.get("code") == "probable_duplicate":
+                yield row["id"], note
+
+
+def has_old_notes(conn: Connection) -> bool:
+    """Whether duplicates were noted without the other site's number, by older checks: the shares cannot read them."""
+    return any("other" not in note for _, note in _duplicate_notes(conn))
+
+
 def _plants(conn: Connection) -> dict[int, int]:
-    """site -> the number standing for its plant, from the probable duplicates the checks found."""
-    return plant_heads((row["id"], note["other"])
-                       for row in conn.execute("SELECT id, issues_json FROM atlas_sites "
-                                               "WHERE issues_json LIKE '%probable_duplicate%'")
-                       for note in json.loads(row["issues_json"])
-                       if note.get("code") == "probable_duplicate" and "other" in note)
+    """site -> the number standing for its plant. A merged site links nothing, as in the checks."""
+    merged = {row[0] for row in conn.execute("SELECT id FROM atlas_sites WHERE merged_into IS NOT NULL")}
+    return plant_heads((number, note["other"]) for number, note in _duplicate_notes(conn)
+                       if "other" in note and note["other"] not in merged)
 
 
 def _amounts(conn: Connection, inventory: _Inventory, basis: str,
@@ -234,10 +248,10 @@ def product_concentration(conn: Connection, product_key: str, year: int | None) 
     if not covered:
         counted = _counted(conn, _inventory(conn, product_key), year)
         basis, found = "placed", _by_country(counted.amounts, counted.world[0]) if counted.world else {}
-    if not (index := hhi(found)):
+    if not found:
         return Concentration(None, None, None, basis)
     top = max(sorted(found), key=found.__getitem__)
-    return Concentration(top, found[top], index, basis)
+    return Concentration(top, found[top], hhi(found), basis)  # an index of 0 is a tiny share, not an unknown one
 
 
 def _missing_zone(conn: Connection, product: Row, share: Share) -> str:

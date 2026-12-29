@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import sqlite3
 from dataclasses import replace
 from datetime import date
 from pathlib import Path
@@ -484,6 +485,75 @@ def test_flows_migration_applies_to_a_base_already_at_0008(tmp_path: Path) -> No
     assert after.pop("atlas_flows") == [] and after == before
 
 
+def test_two_eurostat_codes_of_one_country_add_up(tmp_path: Path) -> None:
+    both: Figures = {("DE", "XS"): (100, 10), ("DE", "RS"): (50, 5)}
+    part: Figures = {("DE", "XS"): (100, None), ("DE", "RS"): (50, 5)}  # a part missing: no sum
+    db = base(tmp_path)
+    assert run(db, service(eu_in=both, eu_out=part)) == 2
+    assert stored(db) == {("DE", "RS", "import"): (1.5, 150, "EUR"), ("DE", "RS", "export"): (None, 150, "EUR")}
+
+
+def test_a_reporter_is_never_its_own_partner_in_eurostat(tmp_path: Path) -> None:
+    db = base(tmp_path)
+    assert run(db, service(eu_in={("DE", "DE"): (100, 10), ("DE", "SA"): (100, 10)})) == 1
+    assert list(stored(db)) == [("DE", "SA", "import")]
+
+
+def test_an_american_line_cut_short_makes_the_answer_unreadable(tmp_path: Path, census_key: None) -> None:
+    whole = service(us_in=[ten("5700", "CHINA", 10, 1000), ten("1220", "CANADA", 10, 1000)],
+                    us_out=[ten("5700", "CHINA", 10, 1000)])
+
+    def cut(request: httpx2.Request) -> httpx2.Response:
+        answer: httpx2.Response = whole(request)
+        if "/imports/" not in request.url.path:
+            return answer
+        rows = answer.json()
+        rows[-1] = rows[-1][:3]
+        return httpx2.Response(200, json=rows)
+
+    missing: list[str] = []
+    db = base(tmp_path)
+    assert run(db, cut, missing=missing) == 1
+    assert list(stored(db)) == [("US", "CN", "export")]
+    assert missing == ["douanes américaines : réponse illisible"]
+
+
+def test_a_writing_that_fails_leaves_nothing_behind(tmp_path: Path, census_key: None) -> None:
+    db = base(tmp_path)
+    with db.transaction() as conn:
+        conn.execute("CREATE TRIGGER stop BEFORE INSERT ON atlas_flows WHEN NEW.reporter_iso2 = 'US' "
+                     "BEGIN SELECT RAISE(ABORT, 'stop'); END")
+    handler = service(eu_in={("DE", "SA"): (100, 10)}, us_in=[ten("5700", "CHINA", 10, 1000)])
+    with db.connect() as conn:
+        with pytest.raises(sqlite3.IntegrityError):
+            flows.import_flows(conn, client(handler), methanol(), YEAR)
+        assert conn.execute("SELECT COUNT(*) FROM atlas_flows").fetchone()[0] == 0
+
+
+def test_a_revised_figure_takes_its_new_source(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    db = base(tmp_path)
+    for day, value in (("2026-05-01", 100), ("2026-06-01", 120)):
+        monkeypatch.setattr(flows, "utcnow", lambda day=day: f"{day}T00:00:00Z")
+        run(db, service(eu_in={("DE", "SA"): (value, 10)}))
+    with db.connect() as conn:
+        assert conn.execute("SELECT f.value, s.read_on FROM atlas_flows f JOIN atlas_sources s ON s.id = f.source_id"
+                            ).fetchall()[0][:] == (120, "2026-06-01")
+
+
+def test_a_pause_is_made_before_each_request(tmp_path: Path, census_key: None,
+                                             monkeypatch: pytest.MonkeyPatch) -> None:
+    done: list[str] = []
+    monkeypatch.setattr(sources, "pause", lambda: done.append("pause"))
+    answer = service()
+
+    def noted(request: httpx2.Request) -> Any:
+        done.append(request.url.host)
+        return answer(request)
+
+    run(base(tmp_path), noted)
+    assert done == ["pause", "ec.europa.eu", "pause", "api.census.gov"] * 2
+
+
 # --- export -----------------------------------------------------------------------------------------------------
 def test_export_gives_the_flows_with_their_sources_and_mentions(tmp_path: Path, census_key: None) -> None:
     db = base(tmp_path)
@@ -528,11 +598,11 @@ def test_flows_command_asks_each_product_and_says_what_is_missing(
         return client(service(eu_in={("DE", "SA"): (100, 10)}), seen)
 
     monkeypatch.setattr(atlas_cli, "build_client", simulated)
+    monkeypatch.setattr(flows, "latest_complete_year", lambda today: YEAR)  # whatever the day of the test
     cli.main(["atlas", "flows"])
     out = capsys.readouterr().out
-    year = flows.latest_complete_year(date.today())
-    assert allowed == [True] and {r.url.params["time"] for r in seen} == {str(year)}
-    assert f"méthanol : 1 flux en {year}" in out
+    assert allowed == [True] and {r.url.params["time"] for r in seen} == {str(YEAR)}
+    assert f"méthanol : 1 flux en {YEAR}" in out
     assert "douanes américaines : clé absente (« ./bin/goulot setup »)" in out
     assert "Pas encore sur la carte (lancez « ./bin/goulot atlas sync-products ») : argon." in out
     without = [p.key for p in fixture_products() if not p.hs]

@@ -3,6 +3,7 @@ never counts twice. Everything here is fictional or generic."""
 
 from __future__ import annotations
 
+import json
 import shutil
 from datetime import timedelta
 from pathlib import Path
@@ -42,10 +43,10 @@ def cap(db: Database, site_id: int, value: float, unit: str = "kt/y", **more: An
 
 
 def total(db: Database, value: float, unit: str = "kt/y", year: int = 2025, *, form: str = "",
-          product: str = "methanol", basis: str = "capacity") -> None:
+          product: str = "methanol", basis: str = "capacity", url: str = "https://www.iea.org/x") -> None:
     with db.transaction() as conn:
         ensure_product(conn, product)
-        source = store.add_source(conn, "https://www.iea.org/x", "IEA", "2026-12-01")
+        source = store.add_source(conn, url, "IEA", "2026-12-01")
         store.add_world_total(conn, product, year, value, unit, form, basis, source)
 
 
@@ -193,6 +194,46 @@ def test_of_two_twins_the_one_with_a_value_counts(tmp_path: Path) -> None:
     assert (share(db).placed, share(db).sites) == (100_000, 1)
 
 
+def test_the_most_reliable_world_total_wins(tmp_path: Path) -> None:
+    db = atlas_db(tmp_path)
+    total(db, 1000)
+    total(db, 500, url=PRESS)  # recorded later, less reliable
+    assert share(db).world == 1_000_000
+
+
+def test_reference_year_is_read_on_capacity_before_production(tmp_path: Path) -> None:
+    db = atlas_db(tmp_path)
+    number = add(db, 100, year=2024)
+    cap(db, number, 80, basis="production", year=2025)
+    total(db, 1000, year=2024)
+    total(db, 1000, year=2025, basis="production")
+    checked(db)
+    with db.connect() as conn:
+        assert shares.reference_year(conn, "methanol") == 2024
+
+
+def test_a_site_with_another_usable_value_is_not_set_aside(tmp_path: Path) -> None:
+    db = atlas_db(tmp_path)
+    number = add(db, 100, "b/d")
+    cap(db, number, 100)
+    total(db, 1000)
+    checked(db)
+    assert (share(db).placed, share(db).sites, share(db).set_aside) == (100_000, 1, 0)
+
+
+def test_after_a_merge_shares_and_checks_count_the_same_sites(tmp_path: Path) -> None:
+    db = atlas_db(tmp_path)
+    add(db, 100, name="A", urls=(OFFICIAL,), **SAME)
+    middle = add(db, 100, name="M", urls=(AGENCY,), **{**SAME, "lat": 48.035})
+    add(db, 100, name="B", urls=(AGENCY,), **{**SAME, "lat": 48.07})  # a double of M, not of A
+    total(db, 150)
+    assert checked(db).over_total == ()  # one plant through M
+    sql(db, "UPDATE atlas_sites SET merged_into = 1 WHERE id = ?", middle)
+    assert (share(db).placed, share(db).sites) == (200_000, 2)  # even before the next checks
+    assert checked(db).over_total == ("methanol",)  # two plants for the checks too
+    assert (share(db).placed, share(db).sites) == (200_000, 2)
+
+
 # --- units, forms and values ----------------------------------------------------------------------------------
 def test_mixed_units_not_summed(tmp_path: Path) -> None:
     db = atlas_db(tmp_path)
@@ -329,6 +370,40 @@ def test_target_reported_with_missing_zone(tmp_path: Path) -> None:
     assert coverage(db, "ammonia").missing_zone is None  # no target
 
 
+def test_the_latest_year_covered_enough_gives_the_concentration(tmp_path: Path) -> None:
+    db = atlas_db(tmp_path)
+    published(db, "US", 90, year=2025)
+    published(db, "CN", 80, year=2024)
+    assert concentration(db) == Concentration("US", 90, 8100, "published")
+
+
+def test_the_latest_published_year_gives_the_missing_zone(tmp_path: Path) -> None:
+    db = atlas_db(tmp_path)
+    total(db, 100)
+    published(db, "CN", 40, year=2025)
+    published(db, "US", 60, year=2024)
+    sql(db, "UPDATE atlas_products SET main_zone = 'europe' WHERE key = 'methanol'")
+    assert coverage(db).missing_zone == "china"
+
+
+def test_a_tiny_placed_share_keeps_its_top_country(tmp_path: Path) -> None:
+    db = atlas_db(tmp_path)
+    add(db, 5, country="CN")
+    total(db, 1000)
+    checked(db)
+    assert concentration(db) == Concentration("CN", 0.5, 0, "placed")
+
+
+@pytest.mark.parametrize("value", [0, -5])
+def test_a_world_total_of_nothing_is_no_world_total(tmp_path: Path, value: float) -> None:
+    db = atlas_db(tmp_path)
+    add(db, 5)
+    total(db, value)
+    checked(db)
+    assert (share(db).world, share(db).placed_pct) == (None, None)
+    assert concentration(db) == Concentration(None, None, None, "placed")
+
+
 # --- export and status ----------------------------------------------------------------------------------------
 def exported(db: Database, out: Path, now: Any = NOW) -> dict[str, Any]:
     with db.connect() as conn:
@@ -379,7 +454,7 @@ def test_status_says_what_is_missing(settings: Settings, monkeypatch: pytest.Mon
         cli.main(["atlas", "status"])
         return capsys.readouterr().out.splitlines()
 
-    assert status()[-2:] == ["Méthanol : part inconnue, pas de total mondial (objectif 70 %)",
+    assert status()[-2:] == ["Méthanol : part inconnue, pas de total mondial utilisable (objectif 70 %)",
                              "1 autre produit : 0 avec une part connue."]
     add(db, 34, year=2024)
     add(db, 50, product="ammonia", name="Ammonia")
@@ -409,7 +484,7 @@ def test_status_says_how_many_sites_were_set_aside(settings: Settings, monkeypat
 
     add(db, 100, "b/d", name="Barrels", year=2024)
     checked(db)
-    assert status() == ("Méthanol : part inconnue, pas de total mondial (objectif 70 %) ; "
+    assert status() == ("Méthanol : part inconnue, pas de total mondial utilisable (objectif 70 %) ; "
                         "1 usine mise de côté faute de conversion")
     total(db, 100, year=2024)
     assert status() == "Méthanol : part inconnue, 1 usine mise de côté faute de conversion (objectif 70 %)"
@@ -418,3 +493,45 @@ def test_status_says_how_many_sites_were_set_aside(settings: Settings, monkeypat
     checked(db)
     assert status() == ("Méthanol : 34 % de la capacité mondiale placée en 2024 (objectif 70 %), il manque surtout "
                         "la Chine ; 2 usines mises de côté faute de conversion")
+
+
+@pytest.mark.parametrize(("placed", "said"), [(69.96, "69,9 %"), (69.99999999999999, "69,9 %"), (34, "34 %"),
+                                              (57.3, "57,3 %"), (70, "70 %"), (70.04, "70 %")])
+def test_a_share_below_its_target_never_reads_as_the_target(settings: Settings, monkeypatch: pytest.MonkeyPatch,
+                                                            capsys: pytest.CaptureFixture[str], placed: float,
+                                                            said: str) -> None:
+    monkeypatch.setattr(cli, "load_settings", lambda: settings)
+    db = store.open_db(settings, create=True)
+    add(db, placed)
+    total(db, 100)
+    checked(db)
+    cli.main(["atlas", "status"])
+    assert f"\nMéthanol : {said} de la capacité mondiale" in capsys.readouterr().out
+
+
+OLD_CHECKS = "Contrôles anciens : lancez « ./bin/goulot atlas check » avant de lire les parts."
+
+
+def test_duplicate_notes_of_older_checks_are_said(settings: Settings, monkeypatch: pytest.MonkeyPatch,
+                                                  capsys: pytest.CaptureFixture[str]) -> None:
+    settings.atlas_dir.mkdir(parents=True)
+    monkeypatch.setattr(cli, "load_settings", lambda: settings)
+    db = store.open_db(settings, create=True)
+    add(db, 10, name="A", **SAME)
+    add(db, 10, name="B", **SAME)
+    total(db, 100)
+    checked(db)
+
+    def run(action: str) -> str:
+        capsys.readouterr()
+        cli.main(["atlas", action])
+        return capsys.readouterr().out
+
+    assert "Contrôles anciens" not in run("status") + run("export")
+    sql(db, "UPDATE atlas_sites SET issues_json = ?",
+        '[{"code": "probable_duplicate", "detail": "avec un autre site"}]')  # as written before
+    assert run("status").count(OLD_CHECKS) == 1 and run("export").count(OLD_CHECKS) == 1
+    assert "Contrôles anciens" not in json.dumps(atlas_export.load_export(settings.atlas_dir / "export"),
+                                                ensure_ascii=False)
+    checked(db)
+    assert "Contrôles anciens" not in run("status")

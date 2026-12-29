@@ -125,16 +125,16 @@ def test_the_word_that_tells_a_company_apart_is_still_its_domain() -> None:
 def test_product_names_never_own_a_domain(tmp_path: Path) -> None:
     db = atlas_db(tmp_path)
     ensure = {"methanol": "https://methanol.com/a", "zorglonium": "https://zorglonium.com/a"}
-    numbers = {word: add(db, f"Salalah {word}", operator=f"Salalah {word.title()}", urls=(url,))
+    numbers = {word: add(db, f"Quorvex {word}", operator=f"Quorvex {word.title()}", urls=(url,))
                for word, url in ensure.items()}
-    own = add(db, "Salalah own", operator="Salalah Zorglonium", urls=("https://salalah.com/a",))
+    own = add(db, "Quorvex own", operator="Quorvex Zorglonium", urls=("https://quorvex.com/a",))
     with db.transaction() as conn:  # the words come from the base, in every language, not from a list in the code
         conn.execute("UPDATE atlas_products SET names_json = json_set(names_json, '$.de', 'Zorglonium')")
     run(db)
     states = {n: one(db, "SELECT check_state FROM atlas_sites WHERE id = ?", n) for n in (*numbers.values(), own)}
     assert states == {numbers["methanol"]: "failed", numbers["zorglonium"]: "failed", own: "ok"}
     source = ReportSource("src1", "https://methanol.com/a", "Example", date(2026, 12, 20))
-    said = site("Imported", operator="Salalah Methanol")
+    said = site("Imported", operator="Quorvex Methanol")
     with db.transaction() as conn:
         research_import.import_structured(conn, output(said), [source], "methanol", "china", "ab" * 32, NOW)
     assert one(db, "SELECT confidence FROM atlas_sites WHERE name = 'Imported'") == "low"

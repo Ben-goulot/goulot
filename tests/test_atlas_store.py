@@ -266,7 +266,7 @@ def test_atlas_command_sync_status_export(commands: Settings, capsys: pytest.Cap
     cli.main(["atlas", "status"])
     out = capsys.readouterr().out
     assert "Produits : 4" in out and "Sources : 0" in out
-    assert "Méthanol : part inconnue, pas de total mondial (objectif 70 %)" in out
+    assert "Méthanol : part inconnue, pas de total mondial utilisable (objectif 70 %)" in out
     assert "3 autres produits : 0 avec une part connue." in out
     cli.main(["atlas", "export"])
     assert (commands.atlas_dir / "export" / "carte.json").is_file()

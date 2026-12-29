@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sqlite3
 import sys
 from datetime import UTC, datetime
@@ -36,6 +37,7 @@ SHARE_OF = {"capacity": "de la capacité mondiale", "production": "de la product
             "intake": "de la capacité de raffinage mondiale"}
 ZONE_LABELS = {"china": "la Chine", "asia_other": "l'Asie hors Chine", "middle_east": "le Moyen-Orient",
                "europe": "l'Europe", "americas": "les Amériques", "rest_of_world": "le reste du monde"}
+OLD_CHECKS = "Contrôles anciens : lancez « ./bin/goulot atlas check » avant de lire les parts."
 
 
 def _require_folder(settings: Settings) -> None:
@@ -69,15 +71,23 @@ def _percent(value: float) -> str:
     return f"{value:.1f}".removesuffix(".0").replace(".", ",") + " %"
 
 
+def _below(value: float, target: int) -> float:
+    """A share short of its target, rounded down to the tenth: it never reads as the target."""
+    return min(math.floor(value * 10 + 1e-9), target * 10 - 1) / 10
+
+
 def _share_line(found: shares.Coverage, name: str) -> str:
     share, target = found.share, f"(objectif {found.target_pct} %)"
     aside = _several(share.set_aside, "usine mise de côté", "usines mises de côté") + " faute de conversion"
     if share.placed_pct is None:
         if share.world is not None:  # the total is there: nothing could be counted against it
             return f"{name} : part inconnue, {aside} {target}"
-        line = f"{name} : part inconnue, pas de total mondial {target}"
+        line = f"{name} : part inconnue, pas de total mondial utilisable {target}"
     else:
-        line = f"{name} : {_percent(share.placed_pct)} {SHARE_OF[share.basis]} placée en {share.year} {target}"
+        pct = share.placed_pct
+        if found.target_pct is not None and pct < found.target_pct:
+            pct = _below(pct, found.target_pct)
+        line = f"{name} : {_percent(pct)} {SHARE_OF[share.basis]} placée en {share.year} {target}"
         line += f", il manque surtout {ZONE_LABELS[found.missing_zone]}" if found.missing_zone else ""
     return line + (f" ; {aside}" if share.set_aside else "")
 
@@ -107,6 +117,8 @@ def _status(settings: Settings) -> None:
         states = dict(conn.execute("SELECT check_state, COUNT(*) FROM atlas_sites WHERE merged_into IS NULL "
                                    "GROUP BY check_state").fetchall())
         share_lines = _share_lines(conn)
+        if shares.has_old_notes(conn):
+            share_lines.insert(0, OLD_CHECKS)
     counts = [(states.get(state, 0), one, several) for state, one, several in SITE_STATES]
     sites = ", ".join(f"{n} {several if n > 1 else one}" for n, one, several in counts)
     print("\n".join([f"Produits : {products}", f"Sites : {sites}", f"Sources : {sources}", *share_lines]))
@@ -118,8 +130,11 @@ def _export(settings: Settings) -> None:
     out = settings.atlas_dir / "export"
     with db.transaction() as conn:  # one state of the base for every section
         manifest = atlas_export.export(conn, out, datetime.now(UTC))
+        old = shares.has_old_notes(conn)
     print(f"Carte exportée dans {out} : {count(manifest.products, 'produit')}, {count(manifest.sites, 'site')}, "
           f"{count(manifest.sources, 'source')}.")
+    if old:
+        print(OLD_CHECKS)
 
 
 def _flows(settings: Settings) -> None:
