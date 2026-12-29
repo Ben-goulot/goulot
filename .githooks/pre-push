@@ -1,0 +1,13 @@
+#!/bin/sh
+# Pre-push: the repository is public, so no commit sent may carry a personal address, as author or as committer.
+# The whole history of each branch sent is read: an old branch would bring back what was cleaned.
+set -eu
+while read -r local_ref local_sha _remote_ref _remote_sha; do
+  case "$local_sha" in *[!0]*) ;; *) continue ;; esac # a deletion sends nothing
+  addresses=$(git log --format='%h %ae%n%h %ce' "$local_sha") # a failure here stops the push
+  found=$(printf '%s\n' "$addresses" | grep -Ev '(@users\.noreply\.github\.com| noreply@github\.com)$' | cut -d' ' -f1 | sort -u | head -n 5 | tr '\n' ' ' || true)
+  if [ -n "$found" ]; then
+    echo "Envoi refusé : une adresse personnelle est dans l'historique de $local_ref (commits : $found). Rien n'est parti ; demande à Claude de la retirer." >&2
+    exit 1
+  fi
+done
