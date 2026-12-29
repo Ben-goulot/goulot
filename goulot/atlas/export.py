@@ -15,6 +15,7 @@ from typing import Any
 from jsonschema import Draft202012Validator
 
 from goulot.atlas import shares, store
+from goulot.atlas.plants import confirmed_sites
 
 EXPORT_FORMAT = "atlas-export-1"
 FORMAT_FILE = Path(__file__).resolve().parent / "formats" / "export_v1.json"
@@ -88,7 +89,9 @@ def _document(conn: Connection) -> dict[str, Any]:
     links = _rows(conn, "SELECT l.site_id, l.source_id, l.field FROM atlas_site_sources l "
                         "JOIN atlas_sites s ON s.id = l.site_id WHERE s.check_state = 'ok' AND s.merged_into IS NULL "
                         "ORDER BY l.site_id, l.source_id, l.field")
+    confirmed = confirmed_sites(conn)
     for site in sites:
+        site["confirmed"] = site["id"] in confirmed
         site["sources"] = [{"source_id": x["source_id"], "field": x["field"]}
                            for x in links if x["site_id"] == site["id"]]
     document: dict[str, Any] = {

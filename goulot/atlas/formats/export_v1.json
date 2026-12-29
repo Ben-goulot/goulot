@@ -120,6 +120,7 @@
           "end_year",
           "registry_ids",
           "confidence",
+          "confirmed",
           "sources"
         ],
         "properties": {
@@ -148,6 +149,7 @@
             }
           },
           "confidence": {"type": "string"},
+          "confirmed": {"type": "boolean"},
           "sources": {
             "type": "array",
             "items": {

@@ -13,6 +13,7 @@ from datetime import UTC, datetime
 from goulot.atlas import checks, flows, shares, store
 from goulot.atlas import export as atlas_export
 from goulot.atlas import series as atlas_series
+from goulot.atlas.plants import confirmed_sites
 from goulot.atlas.products import load_products
 from goulot.atlas.registries import RegistryError, gazetteer, us_cdr, us_epa
 from goulot.atlas.text import count, one_line
@@ -116,11 +117,17 @@ def _status(settings: Settings) -> None:
         sources = conn.execute("SELECT COUNT(*) FROM atlas_sources").fetchone()[0]
         states = dict(conn.execute("SELECT check_state, COUNT(*) FROM atlas_sites WHERE merged_into IS NULL "
                                    "GROUP BY check_state").fetchall())
+        confirmed = confirmed_sites(conn)
+        unconfirmed = sum(row[0] not in confirmed
+                          for row in conn.execute("SELECT id FROM atlas_sites WHERE merged_into IS NULL"))
         share_lines = _share_lines(conn)
         if shares.has_old_notes(conn):
             share_lines.insert(0, OLD_CHECKS)
     counts = [(states.get(state, 0), one, several) for state, one, several in SITE_STATES]
     sites = ", ".join(f"{n} {several if n > 1 else one}" for n, one, several in counts)
+    if unconfirmed:
+        said = "déclarés" if unconfirmed > 1 else "déclaré"
+        sites += f", dont {unconfirmed} à confirmer ({said} par une seule source, sans volume)"
     print("\n".join([f"Produits : {products}", f"Sites : {sites}", f"Sources : {sources}", *share_lines]))
 
 
