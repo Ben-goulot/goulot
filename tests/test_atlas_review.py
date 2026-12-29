@@ -369,8 +369,7 @@ def test_rereview_batch_closes_once_every_site_is_ok(tmp_path: Path) -> None:
         assert state(db, one) == "rereview"
     answer(db, card(db, three, "2026-W53"), "unsure", hours=202)
     assert state(db, one) == "rereview"
-    draw(db, "2027-W01")
-    assert draw(db, "2027-W01")[0] == three
+    assert draw(db, "2027-W01")[0] == three  # the only one never judged: ahead of the two found right
     answer(db, card(db, three, "2027-W01"), "ok", hours=400)
     assert state(db, one) == "reviewed"
     # from their sources again: an official one gives « high »
@@ -576,7 +575,7 @@ def test_broken_map_base_never_breaks_the_app(settings: Settings, ctx: AppContex
     with caplog.at_level(logging.WARNING):
         response = client.get("/api/atlas/review")
         [text] = weekly_points(ctx)
-    assert (response.status_code, response.json()) == (503, {"detail": "La carte ne répond pas : réessayez dans un "
+    assert (response.status_code, response.json()) == (503, {"detail": "La carte ne répond pas : réessaie dans un "
                                                                        "instant."})
     assert "Carte mondiale" not in text and "DatabaseError" in caplog.text
     assert "long enough" not in caplog.text
@@ -812,3 +811,48 @@ def test_check_says_the_figures_out_of_line(settings: Settings, capsys: pytest.C
     answer(db, card(db, site), "ok")
     atlas_cli.cmd_atlas(settings, args)
     assert "hors norme" not in capsys.readouterr().out
+
+
+# --- « je ne sais pas » is not a loop ------------------------------------------------------------------------
+def draw_and_say_unsure(db: Database, week: str, hours: float) -> set[int]:
+    drawn = draw(db, week)
+    for site in drawn:
+        answer(db, card(db, site, week), "unsure", hours=hours)
+    return set(drawn)
+
+
+def test_unsure_on_a_batch_read_again_does_not_bring_the_same_sites_back(tmp_path: Path) -> None:
+    db = atlas_db(tmp_path)
+    batch = set(sites(db, 15, product="ammonia"))
+    others = set(sites(db, 30))
+    wrong = min(batch)
+    with db.transaction() as conn:
+        conn.execute("INSERT INTO atlas_reviews (week, site_id, drawn_at) VALUES ('2026-W50', ?, 'x')", (wrong,))
+    answer(db, card(db, wrong, "2026-W50"), "error")
+    weeks = [draw_and_say_unsure(db, f"2027-W{n:02d}", hours=200 * n) for n in range(1, 7)]
+    owed = batch - {wrong}
+    assert weeks[0] <= owed and owed - weeks[0] <= weeks[1]  # each of them is asked once, ahead of the rest
+    assert all(drawn & others for drawn in weeks[1:])
+    assert not set.intersection(*weeks[1:])
+    assert state(db, min(owed)) == "rereview"  # closing still waits for an « ok » on each
+
+
+def test_unsure_takes_a_figure_out_of_line_back_to_the_common_order(tmp_path: Path) -> None:
+    db = atlas_db(tmp_path)
+    [*_, top] = figures(db, *[10] * 40, 1000)
+    site = int(value(db, "SELECT site_id FROM atlas_capacities WHERE id = ?", top))
+    weeks = [draw_and_say_unsure(db, f"2027-W{n:02d}", hours=200 * n) for n in range(1, 7)]
+    assert site in weeks[0] and not all(site in drawn for drawn in weeks[1:])
+    assert outliers(db) == {top: 100}
+
+
+def test_reviewed_then_unsure_goes_to_the_back_of_the_reviewed_sites(tmp_path: Path) -> None:
+    db = atlas_db(tmp_path)
+    sites(db, 2)
+    [first] = draw(db, "2026-W49", 1)
+    answer(db, card(db, first, "2026-W49"), "ok")
+    [second] = draw(db, "2026-W50", 1)
+    answer(db, card(db, second, "2026-W50"), "ok")
+    assert second != first and draw(db, "2026-W51", 1) == [first]
+    answer(db, card(db, first, "2026-W51"), "unsure")
+    assert draw(db, "2026-W52") == [second, first]

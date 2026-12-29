@@ -22,7 +22,7 @@ from goulot.db.connection import Database
 log = logging.getLogger("goulot.api")
 
 NO_MAP = "Pas de carte sur ce Mac."
-UNAVAILABLE = "La carte ne répond pas : réessayez dans un instant."
+UNAVAILABLE = "La carte ne répond pas : réessaie dans un instant."
 MAX_ID = 2**62  # SQLite's integers are 64 bits
 
 

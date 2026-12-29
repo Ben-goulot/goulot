@@ -63,27 +63,38 @@ def _batch_sites(conn: Connection, batch_id: int) -> set[int]:
         (batch_id, batch_id))}
 
 
-def _owed(conn: Connection, batch_id: int, drawable: set[int]) -> set[int]:
-    """The sites of a batch being read again that no « ok » has covered since its last error."""
-    since = conn.execute(
+def _last_error(conn: Connection, batch_id: int) -> str:
+    """When the batch was last found wrong; "" for never."""
+    return str(conn.execute(
         "SELECT MAX(r.answered_at) FROM atlas_reviews r JOIN atlas_sites s ON s.id = r.site_id "
         "LEFT JOIN atlas_capacities c ON c.id = r.capacity_id "
-        "WHERE r.verdict = 'error' AND COALESCE(c.batch_id, s.batch_id) = ?", (batch_id,)).fetchone()[0] or ""
+        "WHERE r.verdict = 'error' AND COALESCE(c.batch_id, s.batch_id) = ?", (batch_id,)).fetchone()[0] or "")
+
+
+def _owed(conn: Connection, batch_id: int, drawable: set[int]) -> set[int]:
+    """The sites of a batch being read again that no « ok » has covered since its last error."""
+    since = _last_error(conn, batch_id)
     right = {row[0] for row in conn.execute(
         "SELECT site_id FROM atlas_reviews WHERE verdict = 'ok' AND answered_at > ?", (since,))}
     return (_batch_sites(conn, batch_id) & drawable) - right
 
 
 def _ranked(conn: Connection, week: str) -> list[int]:
-    """Every drawable site, in the order of the week's draw: those of a batch to read again, then those never
-    reviewed (« je ne sais pas » is not a review; a figure out of line first), then those reviewed, the longest ago
-    first."""
+    """Every drawable site, in the order of the week's draw: those of a batch to read again not asked since its error,
+    then those never reviewed (a figure out of line never asked about first), then those reviewed, the longest ago
+    answered first. « Je ne sais pas » is not a review, but it is an answer: it never keeps a site ahead, or the same
+    ones would come back every week."""
     drawable = _drawable(conn)
     owed: set[int] = set()
     for row in conn.execute("SELECT id FROM atlas_batches WHERE review_state = 'rereview'").fetchall():
-        owed |= _owed(conn, row[0], drawable)
-    reviewed = dict(conn.execute(
-        "SELECT site_id, MAX(week) FROM atlas_reviews WHERE verdict IN ('ok', 'error') GROUP BY site_id").fetchall())
+        asked = {r[0] for r in conn.execute(
+            "SELECT site_id FROM atlas_reviews WHERE verdict IS NOT NULL AND answered_at > ?",
+            (_last_error(conn, row[0]),))}
+        owed |= _owed(conn, row[0], drawable) - asked
+    answered = {r[0] for r in conn.execute("SELECT site_id FROM atlas_reviews WHERE verdict IS NOT NULL")}
+    reviewed = dict(conn.execute(  # the week of the last answer of each site judged once at least
+        "SELECT site_id, MAX(week) FROM atlas_reviews WHERE verdict IS NOT NULL GROUP BY site_id "
+        "HAVING SUM(verdict <> 'unsure') > 0").fetchall())
     kinds = dict(conn.execute(
         "SELECT s.id, b.kind FROM atlas_sites s JOIN atlas_batches b ON b.id = s.batch_id").fetchall())
     with_volume = {row[0] for row in conn.execute(
@@ -99,7 +110,7 @@ def _ranked(conn: Connection, week: str) -> list[int]:
             return 0, "", order
         if site in reviewed:
             return 2, reviewed[site], order
-        if site in odd_sites:
+        if site in odd_sites and site not in answered:
             return 1, "0", order
         return 1, "1" if kinds[site] in READ_KINDS else "2" if site in with_volume else "3", order
 
