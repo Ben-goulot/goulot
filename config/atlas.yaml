@@ -53,6 +53,10 @@ excluded_domains:  # jamais une source : payantes, ou licence sans usage commerc
 sources:
   - {id: epa_tri, publisher: "US EPA, Toxics Release Inventory", hosts: [data.epa.gov],
      licence: "domaine public (États-Unis)"}
+  # Volumes de production : un fichier que l'utilisateur télécharge et décompresse lui-même. Aucun hôte : aucune
+  # requête ne part pour eux.
+  - {id: epa_cdr, publisher: "US EPA, Chemical Data Reporting", hosts: [],
+     url: "https://www.epa.gov/chemical-data-reporting/access-cdr-data", licence: "domaine public (États-Unis)"}
   # Répertoires d'installations : ils confirment et placent un site, sans dire ce qu'il fabrique. Une ligne est gardée
   # si son code d'activité commence par un de ceux de la liste et si sa dernière déclaration date de since_year au moins.
   - id: npri

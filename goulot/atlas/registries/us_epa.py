@@ -31,6 +31,7 @@ from goulot.net.client import fetch
 from goulot.net.transport import OutboundBlocked, ResponseTooLarge
 
 SOURCE_ID = "epa_tri"  # in config/atlas.yaml
+SOURCE_IDS = {"tri": SOURCE_ID, "cdr": "epa_cdr"}  # the entry of each registry of plants
 FORMS_OF_YEAR = ("https://data.epa.gov/dmapservice/tri.tri_reporting_form/tri_chem_id/equals/{chemical}"
                  "/and/reporting_year/equals/{year}/join/tri.tri_chem_activity/")
 FACILITY = "https://data.epa.gov/efservice/tri_facility/tri_facility_id/{facility}/JSON"
@@ -174,7 +175,7 @@ def fetch_tri_producers(http: httpx2.Client, tri_chemical_id: str, year: int) ->
     raise RegistryError("le registre américain renvoie trop de pages")
 
 
-def _company(value: object) -> str | None:
+def company(value: object) -> str | None:
     text = one_line(value, TEXT_CHARS)
     return None if text in ("", "NA") else text
 
@@ -187,7 +188,7 @@ def _number(value: object) -> float | None:
     return number if math.isfinite(number) else None
 
 
-def _point(lat: float | None, lon: float | None, state: str) -> tuple[float, float] | None:
+def position_point(lat: float | None, lon: float | None, state: str) -> tuple[float, float] | None:
     """None for a position the registry does not give, or out of range."""
     if not lat or not lon:
         return None
@@ -201,8 +202,8 @@ def _point(lat: float | None, lon: float | None, state: str) -> tuple[float, flo
 def _position(row: dict[str, Any], state: str) -> tuple[float | None, float | None, str, float | None]:
     """The registry's preferred position, else its degrees, minutes and seconds. Never the town's name: the list of
     towns knows no state."""
-    preferred = _point(_number(row.get("pref_latitude")), _number(row.get("pref_longitude")), state)
-    declared = _point(degrees(row.get("fac_latitude")), degrees(row.get("fac_longitude")), state)
+    preferred = position_point(_number(row.get("pref_latitude")), _number(row.get("pref_longitude")), state)
+    declared = position_point(degrees(row.get("fac_latitude")), degrees(row.get("fac_longitude")), state)
     if preferred is None:
         return (*declared, "exact", None) if declared else (None, None, "region", None)
     if declared is not None:
@@ -225,8 +226,8 @@ def fetch_facility(http: httpx2.Client, registry_id: str) -> RegistryFacility:
     lat, lon, precision, gap_km = _position(row, state)
     return RegistryFacility(
         registry="tri", registry_id=registry_id, frs_id=one_line(row["epa_registry_id"], TEXT_CHARS) or None, name=name,
-        parent=_company(row.get("standardized_parent_company")),
-        foreign_parent=_company(row.get("standardized_foreign_parent_company")),
+        parent=company(row.get("standardized_parent_company")),
+        foreign_parent=company(row.get("standardized_foreign_parent_company")),
         city=one_line(row["city_name"], TEXT_CHARS).title(), state=state, lat=lat, lon=lon, precision=precision,
         gap_km=gap_km, closed=str(row.get("fac_closed_ind")) == "1", url=url)
 
@@ -326,27 +327,35 @@ def _latest_answer(http: httpx2.Client, chemical: str, now: datetime, read: int 
     raise RegistryError(f"aucune déclaration pour les années {start - YEARS_TRIED + 1} à {start}")
 
 
-def _known_site(conn: Connection, tri: str) -> int | None:
-    """The site of that facility; a merged one stands for the site that was kept."""
-    row = conn.execute("SELECT id, merged_into FROM atlas_sites WHERE json_extract(registry_ids_json, '$.tri') = ? "
-                       "ORDER BY merged_into IS NOT NULL, id LIMIT 1", (tri,)).fetchone()
+def site_head(conn: Connection, site_id: int) -> int:
+    """A merged site stands for the site that was kept."""
     followed: set[int] = set()
-    while row and row["merged_into"] is not None and row["id"] not in followed:
-        followed.add(row["id"])
-        row = conn.execute("SELECT id, merged_into FROM atlas_sites WHERE id = ?", (row["merged_into"],)).fetchone()
-    return int(row["id"]) if row else None
+    while site_id not in followed:
+        followed.add(site_id)
+        row = conn.execute("SELECT merged_into FROM atlas_sites WHERE id = ?", (site_id,)).fetchone()
+        if row is None or row["merged_into"] is None:
+            break
+        site_id = int(row["merged_into"])
+    return site_id
 
 
-def _country(facility: RegistryFacility) -> str:
-    return facility.state if facility.state in OWN_COUNTRIES else "US"
+def known_site(conn: Connection, number: str, registry: str = "tri") -> int | None:
+    """The site of that number in a registry (a key of `SOURCE_IDS`); a merged one stands for the site kept."""
+    row = conn.execute("SELECT id FROM atlas_sites WHERE json_extract(registry_ids_json, '$.' || ?) = ? "
+                       "ORDER BY merged_into IS NOT NULL, id LIMIT 1", (registry, number)).fetchone()
+    return site_head(conn, int(row["id"])) if row else None
 
 
-def _site(facility: RegistryFacility, confidence: str) -> store.SiteIn:
+def country_of(state: str) -> str:
+    return state if state in OWN_COUNTRIES else "US"
+
+
+def site_in(facility: RegistryFacility, confidence: str) -> store.SiteIn:
     operator = facility.parent or facility.name
-    ids = {"tri": facility.registry_id, **({"frs": facility.frs_id} if facility.frs_id else {})}
+    ids = {facility.registry: facility.registry_id, **({"frs": facility.frs_id} if facility.frs_id else {})}
     return store.SiteIn(
         kind="plant", name=facility.name, operator=operator, group_name=facility.foreign_parent or facility.parent,
-        legal_names_json=json.dumps([facility.name], ensure_ascii=False), country_iso2=_country(facility),
+        legal_names_json=json.dumps([facility.name], ensure_ascii=False), country_iso2=country_of(facility.state),
         city=facility.city, province=facility.state, lat=facility.lat, lon=facility.lon,
         precision=facility.precision, status="closed" if facility.closed else "operating",
         registry_ids_json=json.dumps(ids, sort_keys=True), confidence=confidence)
@@ -359,22 +368,22 @@ def _position_notes(facility: RegistryFacility) -> list[dict[str, str]]:
     return [{"code": "position", "detail": detail}]
 
 
-def _publisher() -> str:
-    return str(store.map_source(SOURCE_ID)["publisher"])
+def _publisher(registry: str = "tri") -> str:
+    return str(store.map_source(SOURCE_IDS[registry])["publisher"])
 
 
-def _link_source(conn: Connection, site_id: int, url: str, now: datetime) -> None:
+def _link_source(conn: Connection, site_id: int, url: str, now: datetime, registry: str = "tri") -> None:
     """A source of the whole site, read today."""
-    source_id = store.add_source(conn, url, _publisher(), now.date().isoformat())
+    source_id = store.add_source(conn, url, _publisher(registry), now.date().isoformat())
     conn.execute("INSERT OR IGNORE INTO atlas_site_sources (site_id, source_id, recorded_at) VALUES (?, ?, ?)",
                  (site_id, source_id, store.timestamp(now)))
 
 
-def _fill(conn: Connection, site_id: int, facility: RegistryFacility, now: datetime) -> bool:
+def fill_site(conn: Connection, site_id: int, facility: RegistryFacility, now: datetime) -> bool:
     """Only what the site lacks: a value already there, whoever gave it, stays. What enters brings the record as its
     source, with the day it was read."""
     old = conn.execute("SELECT * FROM atlas_sites WHERE id = ?", (site_id,)).fetchone()
-    new = asdict(_site(facility, old["confidence"]))
+    new = asdict(site_in(facility, old["confidence"]))
     changes: dict[str, Any] = {column: new[column] for column in ("operator", "group_name", "city", "province")
                                if not old[column] and new[column]}
     if old["legal_names_json"] == "[]":
@@ -392,7 +401,7 @@ def _fill(conn: Connection, site_id: int, facility: RegistryFacility, now: datet
         columns = ", ".join(f"{column} = ?" for column in changes)  # names from this function only
         conn.execute(f"UPDATE atlas_sites SET {columns} WHERE id = ?",  # noqa: S608 # nosec B608
                      (*changes.values(), site_id))
-        _link_source(conn, site_id, facility.url, now)
+        _link_source(conn, site_id, facility.url, now, facility.registry)
     return bool(changes)
 
 
@@ -423,19 +432,19 @@ def _add_producer(conn: Connection, product: _Product, answer: TriAnswer, produc
 
     def batch() -> int:
         return store.batch_for(conn, kind="registry", origin="registry", product_key=product.key,
-                               zone=zone_of(_country(facility)), report_sha256=None, now=now)
+                               zone=zone_of(country_of(facility.state)), report_sha256=None, now=now)
 
-    site_id = _known_site(conn, producer.registry_id)
+    site_id = known_site(conn, producer.registry_id)
     if site_id is None:
         batch_id = batch()
         source_id = store.add_source(conn, facility.url, _publisher(), read_on)
-        site_id = store.add_site(conn, _site(facility, confidence), [source_id], batch_id, now)
+        site_id = store.add_site(conn, site_in(facility, confidence), [source_id], batch_id, now)
         conn.execute("UPDATE atlas_sites SET issues_json = ? WHERE id = ?",
                      (json.dumps(_position_notes(facility), ensure_ascii=False), site_id))
         tally.created.add(site_id)
     else:
         tally.seen.add(site_id)
-        if _fill(conn, site_id, facility, now):
+        if fill_site(conn, site_id, facility, now):
             tally.completed.add(site_id)
         newest = _registry_year(conn, site_id, product)
         if newest is not None:  # without one, whatever others say of the product, the registry's row is still to add
@@ -454,7 +463,7 @@ def _add_producer(conn: Connection, product: _Product, answer: TriAnswer, produc
 
 def _count_gone(conn: Connection, product: _Product, answer: TriAnswer, tally: _Tally) -> None:
     """Sites this registry once named for the product and no longer does: counted, never changed."""
-    declared = {_known_site(conn, producer.registry_id) for producer in answer.producers}
+    declared = {known_site(conn, producer.registry_id) for producer in answer.producers}
     named = conn.execute(
         "SELECT DISTINCT c.site_id FROM atlas_capacities c JOIN atlas_sources s ON s.id = c.source_id "
         "JOIN atlas_sites t ON t.id = c.site_id WHERE c.product_key = ? AND t.merged_into IS NULL "

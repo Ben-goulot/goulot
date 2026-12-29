@@ -14,7 +14,7 @@ from goulot.atlas import checks, flows, shares, store
 from goulot.atlas import export as atlas_export
 from goulot.atlas import series as atlas_series
 from goulot.atlas.products import load_products
-from goulot.atlas.registries import gazetteer, us_epa
+from goulot.atlas.registries import RegistryError, gazetteer, us_cdr, us_epa
 from goulot.atlas.text import count, one_line
 from goulot.chain.geo import load_borders
 from goulot.cli import main as cli_main
@@ -258,6 +258,28 @@ def _us_registry(settings: Settings) -> None:
         print("Erreurs :")
         for error in report.errors:
             print(f"  {error}")
+    _us_volumes(settings, db)
+
+
+def _us_volumes(settings: Settings, db: Database) -> None:
+    """The volumes of the file the user unpacked; without it, or when it cannot be read, it is said and no more."""
+    try:
+        read = us_cdr.import_cdr(db, settings.atlas_dir, datetime.now(UTC))
+    except RegistryError as exc:
+        print(exc)
+        return
+    if read is None:
+        print("Volumes américains : aucun produit de la liste n'est suivi.")
+        return
+    published = f"{read.published:,}".replace(",", " ")
+    print(f"Volumes américains (CDR {read.folder}, année {read.year}) : "
+          f"{_several(read.products, 'produit', 'produits')}, {_several(read.plants, 'usine', 'usines')} dont "
+          f"{published} avec un volume publié ; {_several(read.created, 'nouvelle', 'nouvelles')}.")
+    aside = [(read.secret, "déclaration sans usine nommée", "déclarations sans usine nommée"),
+             (read.unreadable, "volume illisible", "volumes illisibles"),
+             (read.other_source, "volume déjà donné par une autre source", "volumes déjà donnés par une autre source")]
+    if said := [_several(n, one, several) for n, one, several in aside if n]:
+        print(f"Mis de côté : {', '.join(said)}.")
 
 
 def _say_checks(report: checks.CheckReport, names: dict[str, str]) -> None:

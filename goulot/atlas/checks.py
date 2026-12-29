@@ -191,7 +191,7 @@ def coast_km(lat: float, lon: float, iso2: str, borders: list[dict[str, Any]]) -
     return great_circle_km(lat, lon, lat + nearest[1], lon + nearest[0] / east)
 
 
-def _position_issue(site: SiteView, lat: float, lon: float, borders: list[dict[str, Any]]) -> Issue | None:
+def position_issue(site: SiteView, lat: float, lon: float, borders: list[dict[str, Any]]) -> Issue | None:
     iso2 = site.country_iso2
     holder = OUTLINE_OF.get(iso2, iso2)
     own = [country for country in borders if country["iso2"] == holder]
@@ -215,7 +215,7 @@ def check_site(site: SiteView, urls: Sequence[str], borders: list[dict[str, Any]
     if site_reliability(urls, site.operator, site.group, products) < FAIR:
         found.append(Issue("no_reliable_source", "aucune source de fiabilité 0,7 ou plus"))
     lat, lon = site.lat, site.lon
-    if borders and lat is not None and lon is not None and (problem := _position_issue(site, lat, lon, borders)):
+    if borders and lat is not None and lon is not None and (problem := position_issue(site, lat, lon, borders)):
         found.append(problem)
     return found
 
@@ -231,7 +231,7 @@ def _local(site: SiteView) -> set[str]:
     return {written for name in site.local_names if (written := fold(name).strip())}
 
 
-def _duplicate_reason(a: SiteView, b: SiteView) -> str | None:
+def duplicate_reason(a: SiteView, b: SiteView) -> str | None:
     """Why two sites of one country look like the same plant; the first reason that holds."""
     if (a.kind == "field") != (b.kind == "field"):
         return None
@@ -303,7 +303,7 @@ def find_duplicates(sites: Sequence[SiteView]) -> list[tuple[int, int, str]]:
     found = []
     for group in countries.values():
         for i, j in _candidates(group):
-            if reason := _duplicate_reason(group[i], group[j]):
+            if reason := duplicate_reason(group[i], group[j]):
                 found.append((group[i].id, group[j].id, reason))
     return sorted(found)
 
@@ -342,7 +342,7 @@ def _over_total(conn: Connection, counted: set[int], plants: Mapping[int, int]) 
 
 
 # --- the run ----------------------------------------------------------------------------------------------
-def _read_sites(conn: Connection) -> list[tuple[SiteView, Row]]:
+def read_sites(conn: Connection) -> list[tuple[SiteView, Row]]:
     """Merged sites are never read."""
     products: dict[int, set[str]] = {}
     for row in conn.execute("SELECT site_id, product_key FROM atlas_capacities"):
@@ -395,7 +395,7 @@ def _check_capacities(conn: Connection, names: Mapping[int, SiteView]) -> list[F
 def run_checks(conn: Connection, borders: list[dict[str, Any]] | None, now: datetime) -> CheckReport:
     """Every site and capacity is judged again from what the map holds, in the caller's transaction: run twice, the
     same result. `now` is part of the interface; no check depends on the day yet."""
-    sites = _read_sites(conn)
+    sites = read_sites(conn)
     urls: dict[int, list[str]] = {}
     for row in conn.execute("SELECT DISTINCT l.site_id, s.url FROM atlas_site_sources l JOIN atlas_sources s "
                             "ON s.id = l.source_id ORDER BY l.site_id, s.url"):
