@@ -701,6 +701,7 @@ def test_map_copy_of_a_locked_map_gives_up(settings: Settings, ctx: AppContext,
         assert holder.execute("PRAGMA journal_mode = DELETE").fetchone()[0] == "delete"
         holder.execute("BEGIN EXCLUSIVE")
         job = threading.Thread(target=server._backup_map_if_due, args=(ctx, 0.5), daemon=True)
+        caplog.clear()
         with caplog.at_level(logging.WARNING):
             job.start()
             job.join(30)
@@ -735,6 +736,7 @@ def test_damaged_map_is_never_kept(settings: Settings, ctx: AppContext, caplog: 
         aged(ctx, copy, 48)
     daily = sorted(settings.backup_dir.iterdir())
     damage(settings.atlas_db_path)
+    caplog.clear()
     with caplog.at_level(logging.WARNING):
         server._backup_map_if_due(ctx)
     assert sorted(settings.backup_dir.iterdir()) == daily  # the days before stay, and nothing else
