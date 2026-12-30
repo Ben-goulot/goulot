@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 from pathlib import Path
 
@@ -16,7 +17,8 @@ def ensure_private_dir(path: Path) -> Path:
 
 
 def make_private(path: Path) -> None:
-    if path.exists():
+    """No file, no error: SQLite removes its -wal and -shm files at any moment, when a last connection closes."""
+    with contextlib.suppress(FileNotFoundError):
         os.chmod(path, FILE_MODE)
 
 
