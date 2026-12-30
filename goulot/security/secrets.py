@@ -42,6 +42,9 @@ SECRETS: tuple[SecretSpec, ...] = (
     SecretSpec("github_token", "Jeton GitHub en lecture seule (dépôt privé seulement)", True),
 )
 SECRET_NAMES = frozenset(s.name for s in SECRETS)
+# What the installed app reads by itself: never the map's key, which it does not use, and a keychain prompt for it
+# would get a new version refused.
+APP_SECRETS = tuple(s for s in SECRETS if s.name != MAP_KEY_NAME)
 
 
 class UnknownSecretError(KeyError):
@@ -81,12 +84,8 @@ def has_secret(name: str) -> bool:
 
 
 def secrets_status() -> dict[str, str]:
-    """Public view of the secrets: « configuré » or « absent », never a value. The map's key is listed only once
-    stored: a Mac without a map has nothing to say about it."""
-    status = {s.name: ("configuré" if has_secret(s.name) else "absent") for s in SECRETS}
-    if status[MAP_KEY_NAME] == "absent":
-        del status[MAP_KEY_NAME]
-    return status
+    """Public view of the app's secrets: « configuré » or « absent », never a value."""
+    return {s.name: ("configuré" if has_secret(s.name) else "absent") for s in APP_SECRETS}
 
 
 def masked(value: str) -> str:

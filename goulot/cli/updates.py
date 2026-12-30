@@ -218,4 +218,4 @@ def cmd_bootstrap(settings: Settings, _: argparse.Namespace) -> None:
         print("✅ LaunchAgents installés : Goulot tourne en arrière-plan. Ouvrez-le avec « goulot open ».")
     else:
         print("Sans LaunchAgent : lancez « goulot start » dans un onglet du Terminal, puis « goulot open ».")
-    print("La copie de travail (« ./bin/goulot ») ne sert plus qu'aux commandes « dev ».")
+    print("La copie de travail (« ./bin/goulot ») ne sert plus qu'aux commandes « dev » et « atlas ».")

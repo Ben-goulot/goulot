@@ -59,6 +59,8 @@ Mac : updater (chaque nuit et à l'ouverture de session)
 | Lanceur | `~/.local/bin/goulot`, qui exécute la version de `current` |
 | LaunchAgents | `~/Library/LaunchAgents/com.goulot.app.plist` et `com.goulot.updater.plist`, toujours vers `current` |
 
+La base de la carte mondiale (`…/Goulot/data/carte.sqlite`) et ses copies ne sont pas touchées par une mise à jour ni par un retour à une version plus ancienne, qui les ignore.
+
 Dossiers en 0700, fichiers en 0600.
 
 ### Première installation (phase 5)

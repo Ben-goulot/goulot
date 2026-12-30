@@ -104,7 +104,7 @@ def open_db(settings: Settings, *, create: bool = False) -> Database:
     ensure_private_dir(settings.home)
     db = Database(path)
     if existing and db.pending_migrations(MIGRATIONS_DIR):
-        backup(db, settings.backup_dir, label="carte")
+        backup(db, settings.backup_dir, label="migration-carte")  # apart from the daily ones
     db.migrate(MIGRATIONS_DIR)
     return db
 

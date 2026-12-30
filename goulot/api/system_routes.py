@@ -18,7 +18,7 @@ from goulot.db.connection import get_setting, set_setting
 from goulot.doctor import FAIL, OK, WARN, Check, check_filevault, check_firewall, check_ledger, check_listening
 from goulot.llm.budget import watch_mode
 from goulot.security.audit import audit
-from goulot.security.secrets import SECRETS, has_secret
+from goulot.security.secrets import APP_SECRETS, has_secret
 from goulot.settings import REPO_ROOT
 from goulot.updater.state import Layout, load_state
 from goulot.updater.trust import TRUSTED_KEYS
@@ -142,7 +142,7 @@ def security_report(ctx: AppContext) -> list[Check]:
     if sys.platform == "darwin":
         checks += [check_filevault(), check_firewall(), check_screen_lock()]
     checks.append(check_listening(ctx.settings))
-    configured = [s for s in SECRETS if has_secret(s.name)]
+    configured = [s for s in APP_SECRETS if has_secret(s.name)]
     anthropic = has_secret("anthropic")
     secrets = _count(len(configured), "secret enregistré", "secrets enregistrés")
     checks.append(Check(OK if anthropic else WARN, "Secrets du trousseau",

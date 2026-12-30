@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import logging
 import shutil
+import sqlite3
 import sys
 import threading
 from collections.abc import Iterator
@@ -617,7 +618,28 @@ def test_older_map_is_migrated_after_a_backup(settings: Settings, client: TestCl
         shutil.copy(path, older)
     Database(settings.atlas_db_path).migrate(older)
     assert client.get("/api/atlas/review").json()["sites"] == []
-    assert len(list_backups(settings.backup_dir, "carte")) == 1
+    assert len(list_backups(settings.backup_dir, "migration-carte")) == 1
+    assert not list_backups(settings.backup_dir, "carte")
+
+
+def test_refused_openings_leave_the_daily_copies_alone(settings: Settings, tmp_path: Path,
+                                                       monkeypatch: pytest.MonkeyPatch) -> None:
+    """The copy made before a migration is made again at each attempt: it must not count among the daily ones."""
+    db = store.open_db(settings, create=True)
+    for _ in range(7):
+        backup(db, settings.backup_dir, label="carte")
+    daily = list_backups(settings.backup_dir, "carte")
+    broken = tmp_path / "broken"
+    broken.mkdir()
+    for path in store.MIGRATIONS_DIR.glob("*.sql"):
+        shutil.copy(path, broken)
+    (broken / "0099_broken.sql").write_text("this is not SQL;")
+    monkeypatch.setattr(store, "MIGRATIONS_DIR", broken)
+    for _ in range(7):
+        with pytest.raises(sqlite3.OperationalError):
+            store.open_db(settings)
+    assert list_backups(settings.backup_dir, "carte") == daily
+    assert len(list_backups(settings.backup_dir, "migration-carte")) == 7
 
 
 # --- backups ------------------------------------------------------------------------------------------------

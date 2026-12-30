@@ -1,5 +1,6 @@
 """`goulot atlas …`: the commands of the world map. They work on the map's own base and private folder, never on
-the app's base, so the working copy may run them once Goulot is installed."""
+the app's base, so the working copy may run them once Goulot is installed. The installed app refuses them: the map's
+private folder is beside the working copy, and a release folder is deleted a few versions later."""
 
 from __future__ import annotations
 
@@ -19,6 +20,7 @@ from goulot.atlas.registries import RegistryError, gazetteer, us_cdr, us_epa
 from goulot.atlas.text import count, one_line
 from goulot.chain.geo import load_borders
 from goulot.cli import main as cli_main
+from goulot.cli import updates
 from goulot.db.connection import Database
 from goulot.net.allowlist import load_allowlist
 from goulot.net.client import build_client
@@ -384,6 +386,7 @@ ACTIONS = {"sync-products": _sync_products, "status": _status, "export": _export
 
 
 def cmd_atlas(settings: Settings, args: argparse.Namespace) -> None:
+    updates._require_workcopy()
     try:
         if args.atlas_action == "registries":
             _registries(settings, args.country)

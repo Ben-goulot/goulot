@@ -290,14 +290,14 @@ def test_missing_folder_stops_before_the_base(settings: Settings, monkeypatch: p
 def test_atlas_command_backs_up_before_migrating(commands: Settings, tmp_path: Path,
                                                  monkeypatch: pytest.MonkeyPatch) -> None:
     cli.main(["atlas", "sync-products"])
-    assert list_backups(commands.backup_dir, "carte") == []
+    assert list_backups(commands.backup_dir, "migration-carte") == []
     migrations = tmp_path / "migrations"
     shutil.copytree(store.MIGRATIONS_DIR, migrations)
     (migrations / "9999_test.sql").write_text("CREATE TABLE atlas_test (id INTEGER);\n", encoding="utf-8")
     monkeypatch.setattr(store, "MIGRATIONS_DIR", migrations)
     cli.main(["atlas", "status"])
     cli.main(["atlas", "status"])
-    [copy] = list_backups(commands.backup_dir, "carte")
+    [copy] = list_backups(commands.backup_dir, "migration-carte")
     with sqlite3.connect(copy) as conn:
         tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master")}
     assert "atlas_products" in tables and "atlas_test" not in tables  # taken before the migration

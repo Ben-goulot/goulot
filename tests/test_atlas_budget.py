@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import logging
 import shutil
 import sqlite3
@@ -12,7 +13,9 @@ from pathlib import Path
 
 import httpx2
 import pytest
+from fastapi.testclient import TestClient
 
+from goulot import doctor
 from goulot.alerts import weekly_health
 from goulot.api.context import AppContext
 from goulot.atlas import spend, store
@@ -27,9 +30,11 @@ from goulot.net.allowlist import Allowlist
 from goulot.net.client import build_client
 from goulot.pipeline import cycle
 from goulot.security.clock import ManualClock
-from goulot.security.secrets import get_secret, secrets_status, set_secret
+from goulot.security.secrets import MAP_KEY_NAME, get_secret, secrets_status, set_secret
 from goulot.settings import REPO_ROOT, Settings
-from tests.atlas_helpers import atlas_db
+from goulot.updater import healthcheck
+from tests.atlas_helpers import FIXTURE, atlas_db
+from tests.conftest import MemoryKeyring, login
 
 KEY = "sk-ant-api03-FAKEFAKEFAKEFAKEFAKEFAKEFAKE-carte"
 APP_KEY = "sk-ant-api03-FAKEFAKEFAKEFAKEFAKEFAKEFAKE-veille"
@@ -180,10 +185,74 @@ def test_refused_map_key_names_its_workspace(settings: Settings, monkeypatch: py
     assert "clé refusée. Vérifiez-la dans la console Anthropic (espace « goulot-carte »)" in capsys.readouterr().out
 
 
-def test_map_key_hidden_from_the_status_until_stored() -> None:
+def test_map_key_never_in_the_status() -> None:
     assert "anthropic_atlas" not in secrets_status() and secrets_status()["anthropic"] == "absent"
     set_secret("anthropic_atlas", KEY)
-    assert secrets_status()["anthropic_atlas"] == "configuré"
+    assert "anthropic_atlas" not in secrets_status()
+
+
+def test_the_app_never_reads_the_map_key(settings: Settings, ctx: AppContext, client: TestClient, tmp_path: Path,
+                                         monkeypatch: pytest.MonkeyPatch, fake_keyring: MemoryKeyring,
+                                         capsys: pytest.CaptureFixture[str]) -> None:
+    """A keychain prompt for a key the app does not use could get an update refused."""
+    set_secret("anthropic", APP_KEY)
+    read = fake_keyring.get_password
+
+    def refusing(service: str, username: str) -> str | None:
+        assert username != MAP_KEY_NAME, "the map's key was read"
+        return read(service, username)
+
+    monkeypatch.setattr(fake_keyring, "get_password", refusing)
+    home = tmp_path / "copy"
+    Database(home / "data" / "goulot.sqlite").migrate()
+    assert healthcheck._app_answers(home, settings.port) == len(healthcheck.ROUTES)
+    login(client, ctx)
+    assert client.get("/api/settings/secrets").status_code == 200
+    report = client.get("/api/security/report")
+    assert report.status_code == 200
+    [line] = [i for i in report.json()["items"] if i["label"] == "Secrets du trousseau"]
+    assert line["detail"] == "1 secret enregistré, clé Anthropic présente"
+    assert doctor.run_checks(settings)
+
+
+# --- the installed app leaves the map's commands to the working copy ----------------------------------------
+def atlas_commands() -> list[list[str]]:
+    """One command line per action of the parser itself, so that a new action cannot be forgotten."""
+    def subparsers(parser: argparse.ArgumentParser) -> dict[str, argparse.ArgumentParser]:
+        [found] = [a for a in parser._actions if isinstance(a, argparse._SubParsersAction)]
+        return found.choices
+
+    lines = []
+    for name, parser in subparsers(subparsers(cli.build_parser())["atlas"]).items():
+        required = [part for a in parser._actions if a.required for part in (a.option_strings[0], next(iter(a.choices)))]
+        lines.append(["atlas", name, *required])
+    return lines
+
+
+@pytest.mark.parametrize("command", atlas_commands(), ids=lambda c: c[1])
+def test_installed_app_refuses_the_maps_commands(command: list[str], settings: Settings, tmp_path: Path,
+                                                 monkeypatch: pytest.MonkeyPatch) -> None:
+    store.open_db(settings, create=True)
+    settings.atlas_dir.mkdir(parents=True)
+    (settings.atlas_dir / "produits.yaml").write_bytes(FIXTURE.read_bytes())
+
+    def files() -> dict[Path, tuple[int, bytes]]:
+        return {p: (p.stat().st_mtime_ns, p.read_bytes()) for p in tmp_path.rglob("*") if p.is_file()}
+
+    before = files()
+    opened: list[object] = []
+
+    def no_base(*args: object, **_: object) -> None:
+        opened.append(args)
+        raise AssertionError("a base was opened")
+
+    monkeypatch.setattr("goulot.cli.updates.is_workcopy", lambda: False)
+    monkeypatch.setattr(sqlite3, "connect", no_base)
+    with pytest.raises(SystemExit) as refused:
+        atlas_cli.cmd_atlas(settings, cli.build_parser().parse_args(command))
+    assert str(refused.value) == ("Commande de la copie de travail : lancez-la avec « ./bin/goulot » depuis "
+                                  "~/Projects/goulot.")
+    assert not opened and files() == before
 
 
 def test_notify_survives_an_unreadable_map_base(ctx: AppContext, settings: Settings,
