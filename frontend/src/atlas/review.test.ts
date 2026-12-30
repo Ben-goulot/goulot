@@ -283,11 +283,26 @@ describe("answers of the server", () => {
     expect(next.gone).toBe(true);
     expect(reread).toBe(false);
   });
+  it("shows nothing before a first reading, except when a map does not answer", () => {
+    const before: Screen = { gone: false, banner: null, review: null };
+    // The component shows nothing while there is neither a review nor a message.
+    for (const status of [404, 429, 500, 0]) {
+      const { screen: next } = afterError(before, "read", status, "message");
+      expect([next.review, next.banner], `${status}`).toEqual([null, null]);
+    }
+    expect(afterError(before, "read", 503, "message").screen).toEqual({ ...before, banner: "message" });
+  });
+  it("after a first reading, hides the section without a map and shows any other failure", () => {
+    expect(afterError(screen, "read", 404, "message").screen.gone).toBe(true);
+    for (const status of [429, 500, 503, 0]) {
+      expect(afterError(screen, "read", status, "message").screen, `${status}`).toEqual({ ...screen, banner: "message" });
+    }
+  });
   it("reads the review again after an answer already given", () => {
     expect(afterError(screen, "answer", 409, "Déjà répondu.")).toEqual({ screen, reread: true });
   });
   it("keeps the card and shows the message for anything else", () => {
-    for (const [call, status] of [["answer", 503], ["answer", 404], ["answer", 422], ["read", 503], ["read", 500], ["answer", 0]] as const) {
+    for (const [call, status] of [["answer", 503], ["answer", 404], ["answer", 422], ["answer", 429], ["answer", 0]] as const) {
       const { screen: next, reread } = afterError(screen, call, status, "message");
       expect(next, `${call} ${status}`).toEqual({ ...screen, banner: "message" });
       expect(reread).toBe(false);

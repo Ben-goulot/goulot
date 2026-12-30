@@ -235,5 +235,7 @@ export function afterAnswer(screen: Screen, reviewId: number, verdict: Verdict):
 export function afterError(screen: Screen, call: "read" | "answer", status: number, message: string): { screen: Screen; reread: boolean } {
   if (call === "read" && status === 404) return { screen: { ...screen, gone: true }, reread: false };
   if (call === "answer" && status === 409) return { screen, reread: true };
+  // Before a first reading, only a 503 is said: the server gives it when there is a map that does not answer.
+  if (call === "read" && !screen.review && status !== 503) return { screen, reread: false };
   return { screen: { ...screen, banner: message }, reread: false };
 }
