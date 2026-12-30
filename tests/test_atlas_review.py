@@ -5,11 +5,12 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import shutil
 import sqlite3
 import sys
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from sqlite3 import Connection
@@ -520,6 +521,7 @@ def test_app_without_a_map_shows_no_section_and_no_line(settings: Settings, ctx:
     assert (response.status_code, response.json()) == (404, missing)
     assert spend.sites_to_review(settings, ctx.clock) == 0
     server._backup_if_due(ctx)
+    server._backup_map_if_due(ctx)
     [text] = weekly_points(ctx)
     with ctx.db.connect() as conn:
         same = weekly_health.compose(conn, AT, {"watch": (0.0, ctx.budget.cap("watch")),
@@ -643,34 +645,101 @@ def test_refused_openings_leave_the_daily_copies_alone(settings: Settings, tmp_p
 
 
 # --- backups ------------------------------------------------------------------------------------------------
-def test_map_backup_kept_seven_and_never_blocks_the_daily_one(settings: Settings, ctx: AppContext,
-                                                              caplog: pytest.LogCaptureFixture) -> None:
-    db = store.open_db(settings, create=True)
-    for _ in range(9):
-        backup(db, settings.backup_dir, label="carte")
-    for _ in range(9):
-        backup(ctx.db, settings.backup_dir)
-    assert len(list_backups(settings.backup_dir, "carte")) == 7 and len(list_backups(settings.backup_dir)) == 7
+def copies(settings: Settings) -> list[Path]:
+    return list_backups(settings.backup_dir, "carte")
 
-    def due() -> None:
-        ctx.clock.advance(2 * 86400 + max(0.0, list_backups(settings.backup_dir)[-1].stat().st_mtime
-                                          - ctx.clock.time()))
-        server._backup_if_due(ctx)
 
-    newest = list_backups(settings.backup_dir)[-1]
+def aged(ctx: AppContext, copy: Path, hours: float) -> None:
+    then = ctx.clock.time() - hours * 3600
+    os.utime(copy, (then, then))
+
+
+def test_map_copy_has_its_own_due_date(settings: Settings, ctx: AppContext) -> None:
+    store.open_db(settings, create=True)
     content = settings.atlas_db_path.read_bytes()
-    before = set(list_backups(settings.backup_dir, "carte"))
-    due()
-    assert list_backups(settings.backup_dir)[-1] != newest
-    assert len(set(list_backups(settings.backup_dir, "carte")) - before) == 1
+    aged(ctx, backup(ctx.db, settings.backup_dir), 0)  # the app's copy is fresh: the map's is due all the same
+    server._backup_map_if_due(ctx)
+    [first] = copies(settings)
+    for hours, made in ((0, 0), (22.9, 0), (23.1, 1)):
+        aged(ctx, first, hours)
+        server._backup_map_if_due(ctx)
+        assert len(copies(settings)) == 1 + made, hours
+    aged(ctx, list_backups(settings.backup_dir)[-1], 48)
+    for copy in copies(settings):
+        aged(ctx, copy, 48)
+    before = copies(settings)
+    server._backup_if_due(ctx)  # the app's copy no longer takes the map with it
+    assert len(list_backups(settings.backup_dir)) == 2 and copies(settings) == before
     assert settings.atlas_db_path.read_bytes() == content
-    settings.atlas_db_path.write_text("this is not a database, and long enough to be read as one " * 20)
-    newest, kept = list_backups(settings.backup_dir)[-1], list_backups(settings.backup_dir, "carte")
+
+
+def test_map_copies_kept_seven(settings: Settings, ctx: AppContext) -> None:
+    store.open_db(settings, create=True)
+    for _ in range(9):
+        server._backup_map_if_due(ctx)
+        for copy in copies(settings):
+            aged(ctx, copy, 48)
+    assert len(copies(settings)) == 7
+
+
+def test_map_copy_without_a_map_writes_nothing(settings: Settings, ctx: AppContext) -> None:
+    server._backup_map_if_due(ctx)
+    assert not settings.atlas_db_path.exists() and not settings.backup_dir.exists()
+
+
+def test_map_copy_of_a_locked_map_gives_up(settings: Settings, ctx: AppContext,
+                                           caplog: pytest.LogCaptureFixture) -> None:
+    """A base put back by hand is in DELETE mode, where another program's lock stops every reader: SQLite would
+    retry for ever."""
+    assert server.MAP_COPY_TIMEOUT_S == 60
+    store.open_db(settings, create=True)
+    server._backup_map_if_due(ctx)
+    [kept] = copies(settings)
+    aged(ctx, kept, 48)
+    holder = sqlite3.connect(settings.atlas_db_path, isolation_level=None)
+    try:
+        assert holder.execute("PRAGMA journal_mode = DELETE").fetchone()[0] == "delete"
+        holder.execute("BEGIN EXCLUSIVE")
+        job = threading.Thread(target=server._backup_map_if_due, args=(ctx, 0.5), daemon=True)
+        with caplog.at_level(logging.WARNING):
+            job.start()
+            job.join(30)
+        assert not job.is_alive()
+    finally:
+        holder.close()
+    assert list(settings.backup_dir.iterdir()) == [kept]  # no partial file
+    assert [r.getMessage() for r in caplog.records] == ["map backup failed: CopyTooSlow"]
+
+
+def overwritten_pages(path: Path) -> None:
+    content = bytearray(path.read_bytes())
+    half = len(content) // 2 // 4096 * 4096
+    content[half:half + 9 * 4096] = b"\xa5" * (9 * 4096)
+    path.write_bytes(bytes(content))
+
+
+def emptied(path: Path) -> None:
+    for suffix in ("-wal", "-shm"):
+        Path(str(path) + suffix).unlink(missing_ok=True)
+    path.write_bytes(b"")
+
+
+@pytest.mark.parametrize("damage", [overwritten_pages, emptied])
+def test_damaged_map_is_never_kept(settings: Settings, ctx: AppContext, caplog: pytest.LogCaptureFixture,
+                                   damage: Callable[[Path], None]) -> None:
+    db = store.open_db(settings, create=True)
+    sites(db, 200)
+    for _ in range(7):
+        backup(db, settings.backup_dir, label="carte")
+    for copy in copies(settings):
+        aged(ctx, copy, 48)
+    daily = sorted(settings.backup_dir.iterdir())
+    damage(settings.atlas_db_path)
     with caplog.at_level(logging.WARNING):
-        due()
-    assert list_backups(settings.backup_dir)[-1] != newest
-    assert list_backups(settings.backup_dir, "carte") == kept  # no empty copy pushes a good one out
-    assert "DatabaseError" in caplog.text and "long enough" not in caplog.text
+        server._backup_map_if_due(ctx)
+    assert sorted(settings.backup_dir.iterdir()) == daily  # the days before stay, and nothing else
+    [warning] = [r.getMessage() for r in caplog.records]
+    assert warning in ("map backup failed: DamagedCopy", "map backup failed: DatabaseError")
 
 
 # --- a registry's declaration is its author's ----------------------------------------------------------------

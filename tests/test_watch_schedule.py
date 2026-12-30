@@ -51,7 +51,7 @@ def test_jobs_tick_every_10_minutes_and_run_missed_ticks_on_waking(ctx: AppConte
     scheduler = BackgroundScheduler(timezone="UTC")
     schedule(scheduler, ctx, watch=True)
     jobs = {j.id: j for j in scheduler.get_jobs()}
-    assert set(jobs) == {"watch_cycle", "daily_backup", "usgs_table"}
+    assert set(jobs) == {"watch_cycle", "daily_backup", "map_backup", "usgs_table"}
     for job in jobs.values():
         assert job.trigger.interval == timedelta(minutes=TICK_MINUTES) <= timedelta(minutes=10)
         assert job.misfire_grace_time is None and job.coalesce is True and job.max_instances == 1
@@ -61,7 +61,7 @@ def test_jobs_tick_every_10_minutes_and_run_missed_ticks_on_waking(ctx: AppConte
 def test_watch_off_keeps_only_the_backup(ctx: AppContext) -> None:
     scheduler = BackgroundScheduler(timezone="UTC")
     schedule(scheduler, ctx, watch=False)
-    assert [j.id for j in scheduler.get_jobs()] == ["daily_backup"]
+    assert [j.id for j in scheduler.get_jobs()] == ["daily_backup", "map_backup"]
 
 
 def test_cycle_runs_on_the_first_tick_after_a_7_hour_sleep(ctx: AppContext, clock: ManualClock,

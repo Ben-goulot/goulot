@@ -1,4 +1,4 @@
-"""Server start-up: loopback sockets only, port check, scheduled jobs (watch cycle, daily backup, USGS table)."""
+"""Server start-up: loopback sockets only, port check, scheduled jobs (watch cycle, daily backups, USGS table)."""
 
 from __future__ import annotations
 
@@ -23,6 +23,7 @@ from goulot.settings import LOOPBACK_V6, Settings, validate_bind_hosts
 log = logging.getLogger("goulot.server")
 BACKUP_INTERVAL_HOURS = 24
 TICK_MINUTES = 10
+MAP_COPY_TIMEOUT_S = 60.0
 
 
 class PortBusy(RuntimeError):
@@ -56,19 +57,25 @@ def bind_sockets(hosts: tuple[str, ...], port: int) -> list[socket.socket]:
     return sockets
 
 
+def _copy_due(ctx: AppContext, label: str) -> bool:
+    age = last_backup_age(ctx.settings.backup_dir, ctx.clock.time(), label)
+    return age is None or age > (BACKUP_INTERVAL_HOURS - 1) * 3600
+
+
 def _backup_if_due(ctx: AppContext) -> None:
-    age = last_backup_age(ctx.settings.backup_dir, ctx.clock.time())
-    if age is None or age > (BACKUP_INTERVAL_HOURS - 1) * 3600:
+    if _copy_due(ctx, "daily"):
         path = backup(ctx.db, ctx.settings.backup_dir)
         log.info("daily backup written: %s", path.name)
-        _backup_map(ctx)
 
 
-def _backup_map(ctx: AppContext) -> None:
-    """The map's base, beside the app's and after it: it must never stop the app's copy, nor the server."""
+def _backup_map_if_due(ctx: AppContext, timeout_s: float = MAP_COPY_TIMEOUT_S) -> None:
+    """The map's base, on its own date and in its own job, from the scheduler's thread only: it must never stop the
+    app's copy, nor delay the server's first answer. A damaged copy is not kept."""
     try:
-        if ctx.settings.atlas_db_path.exists():
-            backup(atlas_spend.read_only(ctx.settings.atlas_db_path), ctx.settings.backup_dir, label="carte")
+        if ctx.settings.atlas_db_path.exists() and _copy_due(ctx, "carte"):
+            path = backup(atlas_spend.read_only(ctx.settings.atlas_db_path), ctx.settings.backup_dir, label="carte",
+                          timeout_s=timeout_s, check_table="atlas_sites")
+            log.info("map backup written: %s", path.name)
     except Exception as exc:
         log.warning("map backup failed: %s", type(exc).__name__)
 
@@ -80,6 +87,7 @@ def schedule(scheduler: BaseScheduler, ctx: AppContext, watch: bool) -> None:
     tick = {"trigger": "interval", "minutes": TICK_MINUTES, "args": [ctx], "max_instances": 1, "coalesce": True,
             "misfire_grace_time": None}
     scheduler.add_job(_backup_if_due, id="daily_backup", **tick)
+    scheduler.add_job(_backup_map_if_due, id="map_backup", **tick)
     # GOULOT_WATCH=off (development previews only) keeps a server from collecting or calling the AI.
     if watch:
         scheduler.add_job(cycle.tick, id="watch_cycle", next_run_time=datetime.now(UTC) + timedelta(seconds=30),
